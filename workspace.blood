@@ -1,6 +1,6 @@
-/// The Discord library workspace: one library package, `discord`.
+/// The Discord library workspace: the library package plus its example bots.
 Workspace {
-    members: ["discord"]
+    members: ["discord", "examples/*"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

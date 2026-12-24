@@ -1,0 +1,74 @@
+/// Test helpers for bots built with `discord_http`: request signing, Discord interaction
+/// payload builders and response reading.
+namespace discord
+
+/// Application id used by the testkit interaction payloads.
+pub const TEST_APPLICATION_ID: str = "222"
+
+/// Bot token used by the testkit config and sync targets.
+pub const TEST_BOT_TOKEN: str = "bot-token"
+
+/// Interaction token used by the testkit interaction payloads.
+pub const TEST_INTERACTION_TOKEN: str = "tok"
+
+/// Timestamp used by [[signed_headers]] when a test does not care about the value.
+pub const TEST_TIMESTAMP: str = "1234567890"
+
+/// A [[Config]] whose Ed25519 public key matches `seed` and whose application id matches the
+/// testkit interaction payloads.
+pub fn test_config(seed: [u8; 32]) -> Config {
+    Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public(seed) },
+        application_id: TEST_APPLICATION_ID.clone(),
+        bot_token: TEST_BOT_TOKEN.clone(),
+    }
+}
+
+/// Signs `timestamp ++ body` with `seed` and returns the two Discord request headers
+/// (`X-Signature-Ed25519` and `X-Signature-Timestamp`), each terminated by `\r\n`.
+pub fn signed_headers(seed: [u8; 32], timestamp: str, body: str) -> str {
+    let message: str = timestamp.clone()
+    message.push(body)
+    let signature: str = std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, message))
+    "X-Signature-Ed25519: ${signature}\r\nX-Signature-Timestamp: ${timestamp}\r\n"
+}
+
+/// A slash command interaction (type 2) whose interaction id (and so view key) is `view_key`,
+/// with command `name` and raw `options_json` (a JSON array).
+pub fn slash_body(view_key: str, name: str, options_json: str) -> str {
+    "{\"id\":\"${view_key}\",\"application_id\":\"${TEST_APPLICATION_ID}\",\"type\":2,\"token\":\"${TEST_INTERACTION_TOKEN}\",\"channel_id\":\"444\",\"user\":{\"id\":\"u1\",\"username\":\"tester\"},\"data\":{\"id\":\"900\",\"name\":\"${name}\",\"type\":1,\"options\":${options_json}}}"
+}
+
+/// A message component interaction (type 3) on view `view_key`: `custom_id` is
+/// `"{view_key}:{event_code}"`, with `component_type` and raw `values_json` (a JSON array).
+/// Includes the message, like Discord sends for a button/select on a Components V2 message.
+pub fn component_body(
+    view_key: str,
+    event_code: str,
+    component_type: u64,
+    values_json: str,
+) -> str {
+    "{\"id\":\"${view_key}\",\"application_id\":\"${TEST_APPLICATION_ID}\",\"type\":3,\"token\":\"${TEST_INTERACTION_TOKEN}\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"${view_key}:${event_code}\",\"component_type\":${component_type},\"values\":${values_json}},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
+}
+
+/// A modal submit interaction (type 5) on view `view_key` for the modal opened by event
+/// `event_code` (`custom_id = "{view_key}:{event_code}"`), with raw `fields_json` (the
+/// `data.components` JSON array). Includes the message, as Discord sends for a modal opened
+/// from a component, so an `Update.Render` answers type 7 (update message).
+pub fn modal_submit_body(view_key: str, event_code: str, fields_json: str) -> str {
+    "{\"id\":\"${view_key}\",\"application_id\":\"${TEST_APPLICATION_ID}\",\"type\":5,\"token\":\"${TEST_INTERACTION_TOKEN}\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"${view_key}:${event_code}\",\"components\":${fields_json}},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
+}
+
+/// An autocomplete interaction (type 4) for command `name`, with the STRING option
+/// `focused_option` focused and the user's typed `partial` text.
+pub fn autocomplete_body(name: str, focused_option: str, partial: str) -> str {
+    "{\"id\":\"900\",\"application_id\":\"${TEST_APPLICATION_ID}\",\"type\":4,\"token\":\"${TEST_INTERACTION_TOKEN}\",\"channel_id\":\"444\",\"data\":{\"id\":\"900\",\"name\":\"${name}\",\"type\":1,\"options\":[{\"type\":3,\"name\":\"${focused_option}\",\"value\":${std.json.encode<str>(partial)},\"focused\":true}]}}"
+}
+
+/// The body text of `res` (empty for a non-text body).
+pub fn response_json(res: http.Response) -> str {
+    match res.body {
+        .Text(t) => t.clone(),
+        _ => "",
+    }
+}

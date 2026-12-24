@@ -1,0 +1,13 @@
+/// The native example bot: a counter, a poll, weather autocomplete, a modal and a background command.
+Package {
+    name: "counter_bot"
+    entry: "counter_bot.main"
+    deps: [
+        Dep {
+            name: "discord_http"
+            source: .Path { path: "../../discord" }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

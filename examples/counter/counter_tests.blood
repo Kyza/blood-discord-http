@@ -1,0 +1,259 @@
+/// End-to-end tests for the counter example bot: drives the generated `CounterUi.App`
+/// through `http.call` with signed interactions and a stub Discord REST client.
+namespace counter_bot
+
+priv const TEST_SEED: [u8; 32] = [5u8; 32]
+
+priv fn config() -> discord.Config {
+    discord.test_config(TEST_SEED)
+}
+
+/// Sends a signed `POST /` through the provided `http.App`.
+priv fn post(body: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/", discord.signed_headers(TEST_SEED, discord.TEST_TIMESTAMP, body), body)
+}
+
+test "slash /counter renders the initial counter view" {
+    let cfg: discord.Config = config()
+    provide {
+        std.Log.Null,
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        discord.Background.Memory,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+        CounterLive,
+        CounterUi.App(cfg),
+    } {
+        let body: str = discord.slash_body(
+            "1001",
+            "counter",
+            "[{\"type\":4,\"name\":\"start\",\"value\":3}]",
+        )
+        let res: http.Response = post(body)
+        assert res.status == 200u16
+        assert res.content_type == "application/json"
+        let text: str = discord.response_json(res)
+        assert text.starts_with("{\"type\":4,\"data\":{\"flags\":32768,\"components\":[")
+        assert text.contains("Count: 3")
+        assert text.contains("\"custom_id\":\"1001:Increment\"")
+        assert text.contains("\"custom_id\":\"1001:Decrement\"")
+        assert text.contains("\"custom_id\":\"1001:Reset\"")
+        assert text.contains("\"custom_id\":\"1001:Rename\"")
+    }
+}
+
+test "counter buttons update the view and a no-op answers type 6" {
+    let cfg: discord.Config = config()
+    provide {
+        std.Log.Null,
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        discord.Background.Memory,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+        CounterLive,
+        CounterUi.App(cfg),
+    } {
+        let init: http.Response = post(discord.slash_body(
+            "1101",
+            "counter",
+            "[{\"type\":4,\"name\":\"start\",\"value\":1}]",
+        ))
+        assert discord.response_json(init).contains("Count: 1")
+
+        let inc: http.Response = post(discord.component_body("1101", "Increment", 2u64, "[]"))
+        let inc_json: str = discord.response_json(inc)
+        assert inc_json.starts_with("{\"type\":7,\"data\":{\"flags\":32768,\"components\":[")
+        assert inc_json.contains("Count: 2")
+        assert inc_json.contains("\"custom_id\":\"1101:Increment\"")
+
+        let dec: http.Response = post(discord.component_body("1101", "Decrement", 2u64, "[]"))
+        assert discord.response_json(dec).contains("Count: 1")
+
+        let reset: http.Response = post(discord.component_body("1101", "Reset", 2u64, "[]"))
+        assert discord.response_json(reset).contains("Count: 0")
+
+        let noop: http.Response = post(discord.component_body("1101", "VoteYes", 2u64, "[]"))
+        assert discord.response_json(noop) == "{\"type\":6}"
+    }
+}
+
+test "Rename opens a modal and the modal submit updates the counter title" {
+    let cfg: discord.Config = config()
+    provide {
+        std.Log.Null,
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        discord.Background.Memory,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+        CounterLive,
+        CounterUi.App(cfg),
+    } {
+        let init: http.Response = post(discord.slash_body(
+            "1201",
+            "counter",
+            "[{\"type\":4,\"name\":\"start\",\"value\":5}]",
+        ))
+        assert discord.response_json(init).contains("Count: 5")
+
+        let opened: http.Response = post(discord.component_body("1201", "Rename", 2u64, "[]"))
+        let opened_json: str = discord.response_json(opened)
+        assert opened_json.starts_with("{\"type\":9,\"data\":{")
+        assert opened_json.contains("\"custom_id\":\"1201:RenameSubmit\"")
+        assert opened_json.contains("\"title\":\"Rename counter\"")
+        assert opened_json.contains("\"custom_id\":\"1201:title\"")
+
+        let fields: str =
+            "[{\"type\":18,\"component\":{\"type\":4,\"custom_id\":\"1201:title\",\"value\":\"Hits\"}}]"
+        let submitted: http.Response = post(discord.modal_submit_body("1201", "RenameSubmit", fields))
+        let submitted_json: str = discord.response_json(submitted)
+        assert submitted_json.starts_with("{\"type\":7,")
+        assert submitted_json.contains("**Hits**")
+        assert submitted_json.contains("Count: 5")
+    }
+}
+
+test "poll votes update the yes and no counts" {
+    let cfg: discord.Config = config()
+    provide {
+        std.Log.Null,
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        discord.Background.Memory,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+        CounterLive,
+        CounterUi.App(cfg),
+    } {
+        let init: http.Response = post(discord.slash_body(
+            "1301",
+            "poll",
+            "[{\"type\":3,\"name\":\"question\",\"value\":\"Tabs or spaces?\"}]",
+        ))
+        let init_json: str = discord.response_json(init)
+        assert init_json.contains("Tabs or spaces?")
+        assert init_json.contains("Yes: 0 | No: 0")
+
+        let yes: http.Response = post(discord.component_body("1301", "VoteYes", 2u64, "[]"))
+        let yes_json: str = discord.response_json(yes)
+        assert yes_json.starts_with("{\"type\":7,")
+        assert yes_json.contains("Yes: 1 | No: 0")
+
+        let no: http.Response = post(discord.component_body("1301", "VoteNo", 2u64, "[]"))
+        assert discord.response_json(no).contains("Yes: 1 | No: 1")
+    }
+}
+
+test "weather autocomplete filters cities case-insensitively and /weather shows the city" {
+    let cfg: discord.Config = config()
+    provide {
+        std.Log.Null,
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        discord.Background.Memory,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+        CounterLive,
+        CounterUi.App(cfg),
+    } {
+        let ac: http.Response = post(discord.autocomplete_body("weather", "city", "PAR"))
+        assert discord.response_json(ac)
+            == "{\"type\":8,\"data\":{\"choices\":[{\"name\":\"Paris\",\"value\":\"Paris\"}]}}"
+
+        let ac_all: http.Response = post(discord.autocomplete_body("weather", "city", ""))
+        let all_json: str = discord.response_json(ac_all)
+        assert all_json.contains("\"name\":\"Amsterdam\"")
+        assert all_json.contains("\"name\":\"Tokyo\"")
+
+        let weather: http.Response = post(discord.slash_body(
+            "1401",
+            "weather",
+            "[{\"type\":3,\"name\":\"city\",\"value\":\"Paris\"}]",
+        ))
+        let weather_json: str = discord.response_json(weather)
+        assert weather_json.starts_with("{\"type\":4,")
+        assert weather_json.contains("City: Paris")
+    }
+}
+
+test "slow answers type 5 and the background handler edits the original with the url" {
+    let cfg: discord.Config = config()
+    provide {
+        std.Log.Null,
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        discord.Background.Memory,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+        CounterLive,
+        CounterUi.App(cfg.clone()),
+        CounterUi.Background(cfg),
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let body: str = discord.slash_body(
+            "1501",
+            "slow",
+            "[{\"type\":3,\"name\":\"url\",\"value\":\"https://example.com\"}]",
+        )
+        let res: http.Response = post(body)
+        assert discord.response_json(res) == "{\"type\":5}"
+        assert http.ClientStubCtrl.requests().len() == 0u64
+
+        let job: discord.BackgroundJob = discord.Background.take()?
+        assert job.interaction_json == body
+        discord.BackgroundHandler.run(job)
+
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Patch
+        assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok/messages/@original"
+        match reqs[0].body.clone() {
+            .Json { data } => {
+                assert data.starts_with("{\"flags\":32768,\"components\":[")
+                assert data.contains("URL: https://example.com")
+            },
+            _ => assert false,
+        }
+
+        let record: discord.ViewRecord = discord.Store.load_record("1501", 0i64) ?? discord.ViewRecord {}
+        assert record.state_json.contains("https://example.com")
+    }
+}
+
+test "CounterUi.validate accepts every screen" {
+    provide {
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord.Session = discord.Session.Jobs,
+        CounterLive,
+    } {
+        let states: Vec<CounterState> = [
+            CounterState.Counter { title: "Counter", count: 0i64 },
+            CounterState.Counter { title: "Hits", count: -42i64 },
+            CounterState.Poll { question: "Tabs or spaces?", yes: 2i64, no: 3i64 },
+            CounterState.Weather { city: "Paris" },
+            CounterState.Slow { url: "https://example.com" },
+        ]
+        for state in states {
+            let violations: Vec<discord.Violation> = CounterUi.validate(state)
+            assert violations.len() == 0u64
+        }
+    }
+}

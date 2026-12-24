@@ -1,0 +1,65 @@
+/// Tests for `discord/testkit.blood`: signed headers and interaction payload builders.
+namespace discord
+
+priv const TK_SEED: [u8; 32] = [3u8; 32]
+
+test "testkit test_config's public key matches signed_headers for the same seed" {
+    let config: Config = test_config(TK_SEED)
+    let body: str = "{\"type\":1}"
+    let headers: str = signed_headers(TK_SEED, TEST_TIMESTAMP, body)
+    assert headers.contains("X-Signature-Timestamp: 1234567890\r\n")
+    let lines: Vec<str> = std.text.split(headers, "\r\n")
+    assert lines.len() == 3u64
+    let signature: str = strip_prefix_text(lines[0].clone(), "X-Signature-Ed25519: ")
+    assert config.public_key.verify(signature, TEST_TIMESTAMP, body)
+    assert !config.public_key.verify(signature, TEST_TIMESTAMP, "{\"type\":2}")
+}
+
+test "testkit slash_body builds a type 2 interaction with the command and raw options" {
+    let body: str = slash_body("1001", "counter", "[{\"type\":4,\"name\":\"start\",\"value\":3}]")
+    let interaction: Interaction = background_decode(body) ?? Interaction {}
+    assert interaction.id == "1001"
+    assert interaction.kind == 2u64
+    assert interaction.application_id == TEST_APPLICATION_ID
+    let data: CommandData = interaction.command_data() ?? CommandData {}
+    assert data.name == "counter"
+    assert data.options.len() == 1u64
+    assert data.options[0].name == "start"
+    assert option_i64(data.options, "start") == Option<i64>.Some(3i64)
+}
+
+test "testkit component_body builds a type 3 interaction with the view's event custom_id" {
+    let body: str = component_body("1001", "Increment", 2u64, "[]")
+    let interaction: Interaction = background_decode(body) ?? Interaction {}
+    assert interaction.kind == 3u64
+    let data: ComponentData = interaction.component_data() ?? ComponentData {}
+    assert data.custom_id == "1001:Increment"
+    assert data.component_type == 2u64
+    assert interaction.message is .Some(_)
+}
+
+test "testkit modal_submit_body builds a type 5 interaction with the modal fields and message" {
+    let fields: str = r#"[{"type":18,"component":{"type":4,"custom_id":"1001:title","value":"Hits"}}]"#
+    let body: str = modal_submit_body("1001", "RenameSubmit", fields)
+    let interaction: Interaction = background_decode(body) ?? Interaction {}
+    assert interaction.kind == 5u64
+    let data: ModalSubmitData = interaction.modal_submit_data() ?? ModalSubmitData {}
+    assert data.custom_id == "1001:RenameSubmit"
+    assert data.components.len() == 1u64
+    assert interaction.message is .Some(_)
+}
+
+test "testkit autocomplete_body builds a type 4 interaction with the focused option and partial text" {
+    let body: str = autocomplete_body("weather", "city", "Pa\"r")
+    let interaction: Interaction = background_decode(body) ?? Interaction {}
+    assert interaction.kind == 4u64
+    let data: CommandData = interaction.autocomplete_data() ?? CommandData {}
+    assert data.name == "weather"
+    assert command_focused_text(data) == "Pa\"r"
+    assert data.options[0].focused
+}
+
+test "testkit response_json returns the response body text" {
+    let res: http.Response = Reply.ephemeral("nope").to_response()
+    assert response_json(res) == "{\"type\":4,\"data\":{\"content\":\"nope\",\"flags\":64}}"
+}

@@ -343,14 +343,14 @@ test "config.view_ttl_ns controls the idle expiry" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
     } {
-        let init: http.Response = demo_post(slash_body("501", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("501", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
         std.sys.Clock.Test.advance(std.time.nanos(999u64))
-        let still: http.Response = demo_post(component_body("502", "501:Nudge", 2u64, "[]"))
+        let still: http.Response = demo_post(fixture_component("502", "501:Nudge", 2u64, "[]"))
         assert response_text(still) == "{\"type\":6}"
         // The Nudge click touched the record: its expiry is now 999 + 1000.
         std.sys.Clock.Test.advance(std.time.nanos(1001u64))
-        let gone: http.Response = demo_post(component_body("503", "501:Inc", 2u64, "[]"))
+        let gone: http.Response = demo_post(fixture_component("503", "501:Inc", 2u64, "[]"))
         assert response_text(gone) == "{\"type\":4,\"data\":{\"content\":\"This interaction expired.\",\"flags\":64}}"
     }
 }

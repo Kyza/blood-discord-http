@@ -390,12 +390,12 @@ priv fn response_text(res: http.Response) -> str {
 }
 
 /// A slash command interaction with `name` and raw `options_json` (a JSON array).
-priv fn slash_body(id: str, name: str, options_json: str) -> str {
+priv fn fixture_slash(id: str, name: str, options_json: str) -> str {
     "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"channel_id\":\"444\",\"user\":{\"id\":\"u1\",\"username\":\"tester\"},\"data\":{\"id\":\"900\",\"name\":\"${name}\",\"type\":1,\"options\":${options_json}}}"
 }
 
 /// A component interaction on view key `id`.
-priv fn component_body(id: str, custom_id: str, component_type: u64, values_json: str) -> str {
+priv fn fixture_component(id: str, custom_id: str, component_type: u64, values_json: str) -> str {
     "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":3,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"${custom_id}\",\"component_type\":${component_type},\"values\":${values_json}},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
 }
 
@@ -539,7 +539,7 @@ test "slash command renders the initial view as type 4 with IS_COMPONENTS_V2 and
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let body: str = slash_body("111", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":3}]")
+        let body: str = fixture_slash("111", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":3}]")
         let res: http.Response = demo_post(body)
         assert res.status == 200u16
         assert res.content_type == "application/json"
@@ -563,7 +563,7 @@ test "ephemeral command sets the EPHEMERAL flag and sees the interaction id" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let body: str = slash_body("121", "secret", "[]")
+        let body: str = fixture_slash("121", "secret", "[]")
         let res: http.Response = demo_post(body)
         let text: str = response_text(res)
         assert text.contains("\"flags\":32832")
@@ -584,7 +584,7 @@ test "background command answers type 5 and enqueues a job without running inlin
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let body: str = slash_body("131", "slow", "[{\"type\":3,\"name\":\"url\",\"value\":\"https://example.com\"}]")
+        let body: str = fixture_slash("131", "slow", "[{\"type\":3,\"name\":\"url\",\"value\":\"https://example.com\"}]")
         let interaction: Interaction = discord.background_decode(body) ?? Interaction {}
         assert DemoUi.is_background_command(interaction)
         assert !DemoUi.background_ephemeral(interaction)
@@ -611,8 +611,8 @@ test "generated background predicates only match background commands; sync PUTs 
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let normal: Interaction = discord.background_decode(slash_body("132", "demo", "[]")) ?? Interaction {}
-        let slow: Interaction = discord.background_decode(slash_body("133", "slow", "[]")) ?? Interaction {}
+        let normal: Interaction = discord.background_decode(fixture_slash("132", "demo", "[]")) ?? Interaction {}
+        let slow: Interaction = discord.background_decode(fixture_slash("133", "slow", "[]")) ?? Interaction {}
         assert !DemoUi.is_background_command(normal)
         assert !DemoUi.background_ephemeral(normal)
         assert DemoUi.is_background_command(slow)
@@ -645,7 +645,7 @@ test "unknown command answers ephemeral unknown_command" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let body: str = slash_body("141", "nope", "[]")
+        let body: str = fixture_slash("141", "nope", "[]")
         let res: http.Response = demo_post(body)
         let text: str = response_text(res)
         assert text == "{\"type\":4,\"data\":{\"content\":\"Unknown command.\",\"flags\":64}}"
@@ -665,7 +665,7 @@ test "failing command answers ephemeral failed" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let body: str = slash_body("151", "fail", "[]")
+        let body: str = fixture_slash("151", "fail", "[]")
         let res: http.Response = demo_post(body)
         let text: str = response_text(res)
         assert text == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
@@ -685,7 +685,7 @@ test "command returning an invalid view answers ephemeral invalid_view and store
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let body: str = slash_body("161", "bad", "[]")
+        let body: str = fixture_slash("161", "bad", "[]")
         let res: http.Response = demo_post(body)
         let text: str = response_text(res)
         assert text == "{\"type\":4,\"data\":{\"content\":\"This view could not be rendered.\",\"flags\":64}}"
@@ -754,7 +754,7 @@ test "command returning Update.OpenModal answers type 9 and a modal submit from 
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let body: str = slash_body("190", "edit", "[]")
+        let body: str = fixture_slash("190", "edit", "[]")
         let res: http.Response = demo_post(body)
         let text: str = response_text(res)
         assert text.starts_with("{\"type\":9,\"data\":{")
@@ -835,10 +835,10 @@ test "button click re-renders with type 7 and updates the stored state" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
     } {
-        let init: http.Response = demo_post(slash_body("211", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":5}]"))
+        let init: http.Response = demo_post(fixture_slash("211", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":5}]"))
         assert response_text(init).contains("count=5")
 
-        let click: str = component_body("212", "211:Inc", 2u64, "[]")
+        let click: str = fixture_component("212", "211:Inc", 2u64, "[]")
         let res: http.Response = demo_post(click)
         let text: str = response_text(res)
         assert text.starts_with("{\"type\":7,\"data\":{\"flags\":32768,\"components\":[")
@@ -860,10 +860,10 @@ test "a no-op click answers type 6 (DEFERRED_UPDATE_MESSAGE) and still saves sta
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
     } {
-        let init: http.Response = demo_post(slash_body("221", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":2}]"))
+        let init: http.Response = demo_post(fixture_slash("221", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":2}]"))
         assert response_text(init).contains("count=2")
 
-        let nudge: str = component_body("222", "221:Nudge", 2u64, "[]")
+        let nudge: str = fixture_component("222", "221:Nudge", 2u64, "[]")
         let res: http.Response = demo_post(nudge)
         assert response_text(res) == "{\"type\":6}"
 
@@ -885,15 +885,15 @@ test "select values reach the update: Vec<str> gets all values and str gets the 
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("231", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("231", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
 
-        let pick: str = component_body("232", "231:Pick", 3u64, "[\"a\",\"b\"]")
+        let pick: str = fixture_component("232", "231:Pick", 3u64, "[\"a\",\"b\"]")
         let pick_res: http.Response = demo_post(pick)
         let pick_text: str = response_text(pick_res)
         assert pick_text.contains("choices=a,b")
 
-        let choose: str = component_body("233", "231:Choose", 3u64, "[\"y\"]")
+        let choose: str = fixture_component("233", "231:Choose", 3u64, "[\"y\"]")
         let choose_res: http.Response = demo_post(choose)
         let choose_text: str = response_text(choose_res)
         assert choose_text.contains("name=y")
@@ -914,10 +914,10 @@ test "component button Edit opens a modal and a modal submit from a component an
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("241", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":1}]"))
+        let init: http.Response = demo_post(fixture_slash("241", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":1}]"))
         assert response_text(init).contains("count=1")
 
-        let edit: str = component_body("242", "241:Edit", 2u64, "[]")
+        let edit: str = fixture_component("242", "241:Edit", 2u64, "[]")
         let edit_res: http.Response = demo_post(edit)
         assert response_text(edit_res).starts_with("{\"type\":9,")
 
@@ -943,9 +943,9 @@ test "Update.Reply answers the given reply" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("251", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("251", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
-        let res: http.Response = demo_post(component_body("252", "251:Say", 2u64, "[]"))
+        let res: http.Response = demo_post(fixture_component("252", "251:Say", 2u64, "[]"))
         assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"hello\",\"flags\":64}}"
     }
 }
@@ -964,9 +964,9 @@ test "Update.Followup posts to the interaction webhook and answers type 6" {
         std.sys.Clock.Fixed,
     } {
         http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{\"id\":\"1\"}")
-        let init: http.Response = demo_post(slash_body("261", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("261", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
-        let res: http.Response = demo_post(component_body("262", "261:Follow", 2u64, "[]"))
+        let res: http.Response = demo_post(fixture_component("262", "261:Follow", 2u64, "[]"))
         assert response_text(res) == "{\"type\":6}"
         let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
         assert reqs.len() == 1u64
@@ -992,15 +992,15 @@ test "Update.Deactivate renders a disabled view, answers type 7 and deletes the 
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("271", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("271", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
-        let res: http.Response = demo_post(component_body("272", "271:Done", 2u64, "[]"))
+        let res: http.Response = demo_post(fixture_component("272", "271:Done", 2u64, "[]"))
         let text: str = response_text(res)
         assert text.starts_with("{\"type\":7,")
         assert text.contains("\"disabled\":true")
         assert discord.Store.load_record("271", 0i64) is .None
 
-        let after: http.Response = demo_post(component_body("273", "271:Inc", 2u64, "[]"))
+        let after: http.Response = demo_post(fixture_component("273", "271:Inc", 2u64, "[]"))
         assert response_text(after) == "{\"type\":4,\"data\":{\"content\":\"This interaction expired.\",\"flags\":64}}"
     }
 }
@@ -1018,9 +1018,9 @@ test "a component click causing an invalid view answers ephemeral invalid_view" 
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("281", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("281", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
-        let res: http.Response = demo_post(component_body("282", "281:Bad", 2u64, "[]"))
+        let res: http.Response = demo_post(fixture_component("282", "281:Bad", 2u64, "[]"))
         assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"This view could not be rendered.\",\"flags\":64}}"
     }
 }
@@ -1038,11 +1038,11 @@ test "failing update and failing view answer ephemeral failed" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("291", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("291", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
-        let explode: http.Response = demo_post(component_body("292", "291:Explode", 2u64, "[]"))
+        let explode: http.Response = demo_post(fixture_component("292", "291:Explode", 2u64, "[]"))
         assert response_text(explode) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
-        let explode_view: http.Response = demo_post(component_body("293", "291:ExplodeView", 2u64, "[]"))
+        let explode_view: http.Response = demo_post(fixture_component("293", "291:ExplodeView", 2u64, "[]"))
         assert response_text(explode_view) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
     }
 }
@@ -1060,7 +1060,7 @@ test "an unknown event code reaches a RawEvent variant when the event enum has o
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("301", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("301", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
         let raw_click: str = "{\"id\":\"302\",\"application_id\":\"222\",\"type\":3,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"301:Fancy\",\"component_type\":33,\"values\":[\"one\",\"two\"],\"resolved\":{\"a\":1}},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
         let res: http.Response = demo_post(raw_click)
@@ -1083,10 +1083,10 @@ test "expired view state answers ephemeral expired after the TTL passes" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
     } {
-        let init: http.Response = demo_post(slash_body("311", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        let init: http.Response = demo_post(fixture_slash("311", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
         assert response_text(init).starts_with("{\"type\":4,")
         std.sys.Clock.Test.advance(std.time.nanos(DEFAULT_TTL_NS + 1u64))
-        let res: http.Response = demo_post(component_body("312", "311:Inc", 2u64, "[]"))
+        let res: http.Response = demo_post(fixture_component("312", "311:Inc", 2u64, "[]"))
         assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"This interaction expired.\",\"flags\":64}}"
     }
 }
@@ -1104,13 +1104,13 @@ test "custom Strings override every generated error message" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let unknown: http.Response = demo_post(slash_body("321", "nope", "[]"))
+        let unknown: http.Response = demo_post(fixture_slash("321", "nope", "[]"))
         assert response_text(unknown) == "{\"type\":4,\"data\":{\"content\":\"custom unknown\",\"flags\":64}}"
-        let failed: http.Response = demo_post(slash_body("322", "fail", "[]"))
+        let failed: http.Response = demo_post(fixture_slash("322", "fail", "[]"))
         assert response_text(failed) == "{\"type\":4,\"data\":{\"content\":\"custom failed\",\"flags\":64}}"
-        let bad: http.Response = demo_post(slash_body("323", "bad", "[]"))
+        let bad: http.Response = demo_post(fixture_slash("323", "bad", "[]"))
         assert response_text(bad) == "{\"type\":4,\"data\":{\"content\":\"custom invalid\",\"flags\":64}}"
-        let expired: http.Response = demo_post(component_body("324", "999:Inc", 2u64, "[]"))
+        let expired: http.Response = demo_post(fixture_component("324", "999:Inc", 2u64, "[]"))
         assert response_text(expired) == "{\"type\":4,\"data\":{\"content\":\"custom expired\",\"flags\":64}}"
     }
 }
@@ -1169,9 +1169,9 @@ test "an unknown event code on an enum without a RawEvent variant answers epheme
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(slash_body("411", "weather", "[{\"type\":3,\"name\":\"city\",\"value\":\"Paris\"}]"))
+        let init: http.Response = demo_post(fixture_slash("411", "weather", "[{\"type\":3,\"name\":\"city\",\"value\":\"Paris\"}]"))
         assert response_text(init).contains("Paris")
-        let res: http.Response = demo_post(component_body("412", "411:Mystery", 2u64, "[]"))
+        let res: http.Response = demo_post(fixture_component("412", "411:Mystery", 2u64, "[]"))
         assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Unknown command.\",\"flags\":64}}"
     }
 }
@@ -1210,7 +1210,7 @@ test "an invalid modal answers ephemeral invalid_view" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let res: http.Response = demo_post(slash_body("431", "bad_modal", "[]"))
+        let res: http.Response = demo_post(fixture_slash("431", "bad_modal", "[]"))
         assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"This view could not be rendered.\",\"flags\":64}}"
     }
 }
@@ -1228,9 +1228,9 @@ test "a missing or malformed required option answers ephemeral failed" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let missing: http.Response = demo_post(slash_body("432", "demo", "[]"))
+        let missing: http.Response = demo_post(fixture_slash("432", "demo", "[]"))
         assert response_text(missing) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
-        let malformed: http.Response = demo_post(slash_body("433", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":\"abc\"}]"))
+        let malformed: http.Response = demo_post(fixture_slash("433", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":\"abc\"}]"))
         assert response_text(malformed) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
     }
 }
