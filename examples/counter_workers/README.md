@@ -36,7 +36,7 @@ BLOOD_WASM_LD=/home/kyza/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/
 ```
 
 `--emit cdylib` is required: a plain exe build drops every `@export`. The current build is
-1,078,652 bytes raw (351,956 bytes with `gzip -9 -n`).
+1,075,331 bytes raw (351,757 bytes with `gzip -9`).
 
 ## Exports and ABI
 

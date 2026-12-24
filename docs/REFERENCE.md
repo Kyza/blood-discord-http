@@ -905,7 +905,7 @@ harness. Full details are in
   the App answers type 5 immediately. The Worker schedules `ctx.waitUntil(task)`: the task calls
   the second wasm export `handle_background(interaction_json, out)`, then awaits the queued KV
   writes and the `PATCH .../messages/@original` fetch.
-- **Wasm build size (this example):** 1,078,652 bytes raw / 351,956 bytes `gzip -9 -n`.
+- **Wasm build size (this example):** 1,075,331 bytes raw / 351,757 bytes `gzip -9`.
 
 ### KV setup, deploy and endpoint
 
