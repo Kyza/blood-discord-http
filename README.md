@@ -26,7 +26,9 @@ reactive loop: a `State` value, a `view(state)` function that builds the message
 - **Per-view `Store` with TTL.** State is stored per view key with a one-hour default TTL, in memory or Workers KV.
 - **Native and Workers adapters.** Serve with `pkg/http` (`discord_http.serve`) or deploy to Cloudflare Workers.
 - **Background commands.** Long-running commands defer with type 5 and finish on worker threads.
-- **Command sync.** Register commands globally or per guild with `{T}.sync` / `discord_http.sync`.
+- **File attachments.** Upload images and files with `FileUpload`; multipart/form-data is encoded for inline replies, edits and followups.
+- **Bot-token edits after the interaction expires.** `Rest.edit_message` / `delete_message` update or remove a message without the interaction token.
+- **Command sync.** Register commands globally or per guild with `{T}.sync` / `discord_http.sync`; optional `integration_types`/`contexts` per command for user-install apps.
 - **Testkit included.** `discord_http.testkit` builds signed requests and interaction payloads for tests.
 
 ## Install
