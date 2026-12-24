@@ -1,5 +1,6 @@
-/// Tests for the native server wiring: `discord_http.serve`, `discord_http.serve_with`, the background
-/// worker loop and `ServeOptions` defaults.
+/// Tests for the native server wiring: `discord_http.Defaults`, `discord_http.run` /
+/// `discord_http.run_args`, `discord_http.serve`, `discord_http.serve_with`, the background worker
+/// loop and `ServeOptions` defaults.
 namespace discord_http
 
 /// `Net` whose `listen` always fails, so `serve` / `serve_with` exercise worker startup and
@@ -195,5 +196,223 @@ test "background_worker takes jobs from the queue and exits on close" {
         assert reqs.len() == 1u64
         assert reqs[0].method is .Patch
         assert bg_request_json(reqs[0]) == "{\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"slow worker|711\"}]}"
+    }
+}
+
+test "Defaults bundle provides session, store, background, logging and the http client" {
+    provide {
+        Defaults,
+    } {
+        let ctx: Context = Session.current()
+        assert ctx.interaction_id == ""
+        assert ctx.username == ""
+        assert Store.get("k", 0i64) is .None
+        Store.put("k", "v", 0i64, 0u64)
+        assert Store.get("k", 0i64) == Option<str>.Some("v")
+        assert Background.submit(BackgroundJob { interaction_json: "{}" })
+        let job: BackgroundJob = Background.take()?
+        assert job.interaction_json == "{}"
+        std.Log.info("defaults bundle works")
+    }
+}
+
+test "run_args sync PUTs the manifest globally and prints success" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+    } {
+        std.sys.Env.Test.unset("DISCORD_GUILD_ID")
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 200u16, "[]")
+        let code: u8 = run_args(config, "[{\"name\":\"slow\"}]", 8080u16, ["sync"])
+        assert code == 0u8
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Put
+        assert reqs[0].url == "https://discord.com/api/v10/applications/222/commands"
+        assert reqs[0].headers.get("Authorization") == Option<str>.Some("Bot bot-token")
+        match reqs[0].body.clone() {
+            .Json { data } => assert data == "[{\"name\":\"slow\"}]",
+            _ => assert false,
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "discord: commands synced\n"
+    }
+}
+
+test "run_args sync uses DISCORD_GUILD_ID for guild scope and treats an empty id as global" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+    } {
+        std.sys.Env.Test.set("DISCORD_GUILD_ID", "333")
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/guilds/333/commands", 200u16, "[]")
+        let code: u8 = run_args(config, "[]", 8080u16, ["sync"])
+        assert code == 0u8
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Put
+        assert reqs[0].url == "https://discord.com/api/v10/applications/222/guilds/333/commands"
+
+        http.ClientStubCtrl.clear_requests()
+        std.sys.Env.Test.set("DISCORD_GUILD_ID", "")
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 200u16, "[]")
+        let global_code: u8 = run_args(bg_config(), "[]", 8080u16, ["sync"])
+        assert global_code == 0u8
+        let global_reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert global_reqs.len() == 1u64
+        assert global_reqs[0].url == "https://discord.com/api/v10/applications/222/commands"
+        assert std.sys.Stdio.Capture.stderr_text()? == "discord: commands synced\ndiscord: commands synced\n"
+    }
+}
+
+test "run_args sync reports a missing bot token without sending a request" {
+    let config: Config = bg_config()
+    config.bot_token = ""
+    provide {
+        std.Log.Null,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+    } {
+        let code: u8 = run_args(config, "[]", 8080u16, ["sync"])
+        assert code == 1u8
+        assert http.ClientStubCtrl.requests().len() == 0u64
+        assert std.sys.Stdio.Capture.stderr_text()? == "discord: DISCORD_BOT_TOKEN is required for sync\n"
+    }
+}
+
+test "run_args sync reports a failed command sync" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+    } {
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 500u16, "{}")
+        let code: u8 = run_args(config, "[]", 8080u16, ["sync"])
+        assert code == 1u8
+        assert http.ClientStubCtrl.requests().len() == 1u64
+        assert std.sys.Stdio.Capture.stderr_text()? == "discord: command sync failed\n"
+    }
+}
+
+test "run_args without sync serves and reports a listen failure" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        FailListenNet,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+    } {
+        let code: u8 = run_args(config, "[]", 8080u16, [])
+        assert code == 1u8
+        assert http.ClientStubCtrl.requests().len() == 0u64
+        let err: str = std.sys.Stdio.Capture.stderr_text()?
+        assert err.starts_with("discord: listening on 127.0.0.1:8080\n")
+        assert err.contains("discord: server failed: ")
+    }
+}
+
+test "generated run syncs the manifest from command-line arguments" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+    } {
+        std.sys.Env.Test.push_arg("sync")
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 200u16, "[]")
+        let code: u8 = BgUi.run(config, 8080u16)
+        assert code == 0u8
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Put
+        assert reqs[0].url == "https://discord.com/api/v10/applications/222/commands"
+        match reqs[0].body.clone() {
+            .Json { data } => assert data == BgUi.manifest(),
+            _ => assert false,
+        }
+        let manifest: str = BgUi.manifest()
+        assert manifest.contains("\"slow\"")
+        assert manifest.contains("\"secret_slow\"")
+        assert manifest.contains("\"slow_fail\"")
+        assert manifest.contains("\"secret_slow_fail\"")
+        assert manifest.contains("\"slow_bad\"")
+        assert manifest.contains("\"slow_update\"")
+        assert manifest.contains("\"slow_deactivate\"")
     }
 }

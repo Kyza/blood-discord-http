@@ -1,5 +1,18 @@
-/// Native server wiring: the `http.App` interactions endpoint plus the background worker pool.
+/// Native server wiring: the `http.App` interactions endpoint, the background worker pool, the
+/// `Defaults` bundle and the `run` / `run_args` CLI entry points.
 namespace discord_http
+
+/// Layers a native bot needs: `std.Log.Null`, `Session.Jobs`, `Store.Memory`, `Rest.Http`,
+/// `Background.Memory` and `http.Client.Host`. Provide it in the root `provide` block alongside
+/// your live layer and the generated `App`/`Background` layers.
+pub bundle Defaults = {
+    std.Log.Null,
+    Session.Jobs,
+    Store.Memory,
+    Rest.Http,
+    Background.Memory,
+    http.Client.Host,
+}
 
 /// Command sync settings for [[ServeOptions.sync]].
 pub struct SyncOptions {
@@ -107,4 +120,75 @@ pub fn serve_with(port: u16, options: ServeOptions) -> () needs {
         .None => (),
     }
     serve_workers(port, options.addr, options.workers, options.drain_ms)?
+}
+
+/// Runs a bot command line: `sync` as the first argument syncs the command manifest (guild
+/// when `DISCORD_GUILD_ID` is set and non-empty, global otherwise); no argument serves the
+/// interactions endpoint on `127.0.0.1:port`. Returns the process exit code (`0` success, `1`
+/// failure) and prints status and errors to stderr.
+pub fn run(config: Config, manifest_json: str, port: u16) -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    http.Client,
+    http.App,
+    Background,
+    BackgroundHandler,
+    std.tasks.Tasks,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.Log,
+} {
+    run_args(config, manifest_json, port, std.os.args())
+}
+
+/// [[run]] with an explicit argument list (the first argument `"sync"` selects command sync).
+pub fn run_args(config: Config, manifest_json: str, port: u16, args: Vec<str>) -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    http.Client,
+    http.App,
+    Background,
+    BackgroundHandler,
+    std.tasks.Tasks,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.Log,
+} {
+    if args.len() != 0u64 && args[0] == "sync" {
+        if config.bot_token.len == 0u64 {
+            std.sys.Stdio.eprintln("discord: DISCORD_BOT_TOKEN is required for sync")
+            return 1u8
+        }
+        let scope: Scope = match std.sys.Env.var("DISCORD_GUILD_ID") {
+            .Some(id) => if id.len != 0u64 { Scope.Guild { id } } else { Scope.Global },
+            .None => Scope.Global,
+        }
+        if !sync(config, manifest_json, scope) {
+            std.sys.Stdio.eprintln("discord: command sync failed")
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("discord: commands synced")
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("discord: listening on 127.0.0.1:${port}")
+    try {
+        serve(port)?
+        0u8
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("discord: server failed: ${kind}")
+            1u8
+        },
+        http.RouteConflict.Duplicate { .. }
+        | http.RouteConflict.AmbiguousParam { .. }
+        | http.RouteConflict.AmbiguousAffix { .. }
+        | http.RouteConflict.DuplicateRouteId { .. }
+        | http.RouteConflict.InvalidPattern { .. }
+        | http.RouteConflict.BacktrackLimitExceeded { .. } => {
+            std.sys.Stdio.eprintln("discord: route conflict")
+            1u8
+        },
+    }
 }
