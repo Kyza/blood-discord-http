@@ -2,18 +2,57 @@
 /// embedded in its component's `custom_id` as `{view_key}:{code}`.
 namespace discord_http
 
-/// A closed user event type. `@derive(discord_http.Event)` generates this impl for enums: `code`
-/// matches every variant (payload variants included) to its declared variant name.
+/// A closed user event type. `@derive(discord_http.Event)` generates both methods for enums:
+/// `code` matches every variant (payload variants included) to its declared variant name, and
+/// `decode` matches an event code back to a variant, filling payload fields from the
+/// `discord_http.EventInput` (`str`, `i64`, `bool`, `Vec<str>`; a variant holding a single
+/// `discord_http.RawEvent` field captures unknown codes).
 @deriver(
     derive_event,
-    uses: [],
+    uses: [
+        EventInput,
+        std.Option,
+        event_field_str,
+        event_field_i64,
+        event_field_bool,
+        event_field_values,
+        raw_event,
+    ],
     outputs: ["default"],
 )
 pub trait Event {
     fn code(a: Self) -> str
+    fn decode(code: str, input: discord_http.EventInput) -> Option<Self>
 }
 
-/// Derives `Event` for a non-empty, non-linear enum: `code` returns the variant's name.
+/// The event field kind for a field type: "str", "i64", "bool", "values" (Vec<str>), "raw"
+/// (discord_http.RawEvent), or "" when unsupported.
+priv fn event_field_kind(s: std.meta.Schema, ty: std.meta.Ty) -> str {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Str => "str",
+        std.meta.TyNode.Bool => "bool",
+        std.meta.TyNode.Scalar { kind } => match kind {
+            std.meta.Scalar.I64 => "i64",
+            std.meta.Scalar.Bool => "bool",
+            _ => "",
+        },
+        std.meta.TyNode.Named { def, .. } => {
+            let path: str = std.meta.def_info(s, def).path
+            if path == "discord_http.RawEvent" {
+                "raw"
+            } else {
+                match std.meta.instance_item(s, ty, "std.Vec") {
+                    .Some(elem) => if std.meta.ty_node(s, elem) is std.meta.TyNode.Str { "values" } else { "" },
+                    .None => "",
+                }
+            }
+        }
+        _ => "",
+    }
+}
+
+/// Derives `Event` for a non-empty, non-linear enum: `code` returns the variant's name and
+/// `decode` builds the variant for a code, filling fields from the `EventInput`.
 pub fn derive_event(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
         build_event_plan(s)?
@@ -33,20 +72,193 @@ priv fn build_event_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
     if variants.len() == 0u64 {
         fail std.meta.Refused { field: "", reason: "Event needs at least one variant" }
     }
+    let raw_variant: Option<str> = Option.None
+    let raw_field: str = ""
+    for v in variants.clone() {
+        for f in v.fields {
+            let kind: str = event_field_kind(s, f.ty)
+            if kind == "" {
+                fail std.meta.Refused {
+                    field: v.name.clone(),
+                    reason: "event field `${v.name}.${f.name}` has unsupported type `${type_label(s, f.ty)}`; use str, i64, bool, Vec<str> or discord_http.RawEvent",
+                }
+            }
+            if kind == "raw" && v.fields.len() == 1u64 && raw_variant is Option.None {
+                raw_variant = Option.Some(v.name.clone())
+                raw_field = f.name.clone()
+            }
+        }
+    }
+    let opt_def: std.meta.Def = std.meta.declared_use(s, "std.Option")?
+    let fn_event_str: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_str")?
+    let fn_event_i64: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_i64")?
+    let fn_event_bool: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_bool")?
+    let fn_event_values: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_values")?
+    let fn_raw_event: std.meta.Def = std.meta.declared_use(s, "discord_http.raw_event")?
+
     let b = std.meta.builder(s)
+    let target_ty: std.meta.Ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: s.target, args: [] })
+
+    // code(a: Self) -> str
     let scrut: std.meta.Expr = std.meta.param(mut b, 0u32)
-    let arms: Vec<std.meta.MatchArm> = []
-    for v in variants {
+    let code_arms: Vec<std.meta.MatchArm> = []
+    for v in variants.clone() {
         let pat: std.meta.Pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "f_", v.fields)
         let body: std.meta.Expr = std.meta.str_lit(mut b, v.name)
-        arms.push(std.meta.arm(mut b, pat, body))
+        code_arms.push(std.meta.arm(mut b, pat, body))
     }
-    let match_body: std.meta.Expr = std.meta.push_expr(mut b, std.meta.ExprNode.Match { scrutinee: scrut, arms })
-    let target_ty: std.meta.Ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: s.target, args: [] })
+    let code_body: std.meta.Expr = std.meta.push_expr(mut b, std.meta.ExprNode.Match { scrutinee: scrut, arms: code_arms })
+
+    // decode(code: str, input: discord_http.EventInput) -> Option<Self>
+    let code_param: std.meta.Expr = std.meta.param(mut b, 0u32)
+    let input_local: std.meta.Expr = std.meta.local(mut b, "input")
+    let decode_arms: Vec<std.meta.MatchArm> = []
+    for v in variants.clone() {
+        let inits: Vec<std.meta.FieldInit> = []
+        for f in v.fields {
+            let kind: str = event_field_kind(s, f.ty)
+            let field_name: std.meta.Expr = std.meta.str_lit(mut b, f.name)
+            let val: std.meta.Expr = if kind == "str" {
+                std.meta.push_expr(
+                    mut b,
+                    std.meta.ExprNode.Call {
+                        callee: fn_event_str,
+                        type_args: [],
+                        has_member: false,
+                        member: "",
+                        args: [
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: input_local },
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: field_name },
+                        ],
+                    },
+                )
+            } else if kind == "i64" {
+                std.meta.push_expr(
+                    mut b,
+                    std.meta.ExprNode.Call {
+                        callee: fn_event_i64,
+                        type_args: [],
+                        has_member: false,
+                        member: "",
+                        args: [
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: input_local },
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: field_name },
+                        ],
+                    },
+                )
+            } else if kind == "bool" {
+                std.meta.push_expr(
+                    mut b,
+                    std.meta.ExprNode.Call {
+                        callee: fn_event_bool,
+                        type_args: [],
+                        has_member: false,
+                        member: "",
+                        args: [
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: input_local },
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: field_name },
+                        ],
+                    },
+                )
+            } else if kind == "values" {
+                std.meta.push_expr(
+                    mut b,
+                    std.meta.ExprNode.Call {
+                        callee: fn_event_values,
+                        type_args: [],
+                        has_member: false,
+                        member: "",
+                        args: [
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: input_local },
+                            std.meta.CallArg { convention: std.meta.Convention.Read, value: field_name },
+                        ],
+                    },
+                )
+            } else {
+                std.meta.push_expr(
+                    mut b,
+                    std.meta.ExprNode.Call {
+                        callee: fn_raw_event,
+                        type_args: [],
+                        has_member: false,
+                        member: "",
+                        args: [std.meta.CallArg { convention: std.meta.Convention.Read, value: input_local }],
+                    },
+                )
+            }
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: val })
+        }
+        let variant_expr: std.meta.Expr = std.meta.push_expr(
+            mut b,
+            std.meta.ExprNode.EnumInit {
+                ty: s.target,
+                type_args: [],
+                variant: v.name.clone(),
+                fields: inits,
+            },
+        )
+        let some_expr: std.meta.Expr = std.meta.push_expr(
+            mut b,
+            std.meta.ExprNode.EnumInit {
+                ty: opt_def,
+                type_args: [target_ty],
+                variant: "Some",
+                fields: [std.meta.FieldInit { name: "value", value: variant_expr }],
+            },
+        )
+        let pat: std.meta.Pat = std.meta.str_pat(mut b, v.name)
+        decode_arms.push(std.meta.arm(mut b, pat, some_expr))
+    }
+    let fallback: std.meta.Expr = match raw_variant {
+        .Some(raw_name) => {
+            let raw_val: std.meta.Expr = std.meta.push_expr(
+                mut b,
+                std.meta.ExprNode.Call {
+                    callee: fn_raw_event,
+                    type_args: [],
+                    has_member: false,
+                    member: "",
+                    args: [std.meta.CallArg { convention: std.meta.Convention.Read, value: input_local }],
+                },
+            )
+            let variant_expr: std.meta.Expr = std.meta.push_expr(
+                mut b,
+                std.meta.ExprNode.EnumInit {
+                    ty: s.target,
+                    type_args: [],
+                    variant: raw_name.clone(),
+                    fields: [std.meta.FieldInit { name: raw_field.clone(), value: raw_val }],
+                },
+            )
+            std.meta.push_expr(
+                mut b,
+                std.meta.ExprNode.EnumInit {
+                    ty: opt_def,
+                    type_args: [target_ty],
+                    variant: "Some",
+                    fields: [std.meta.FieldInit { name: "value", value: variant_expr }],
+                },
+            )
+        }
+        .None => std.meta.push_expr(
+            mut b,
+            std.meta.ExprNode.EnumInit { ty: opt_def, type_args: [target_ty], variant: "None", fields: [] },
+        ),
+    }
+    let wild: std.meta.Pat = std.meta.wild_pat(mut b)
+    decode_arms.push(std.meta.arm(mut b, wild, fallback))
+    let decode_body: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Match { scrutinee: code_param, arms: decode_arms },
+    )
+
     let item: std.meta.Item = std.meta.Item.Impl {
         trait_def: s.trait_def,
         self_type: target_ty,
-        fns: [std.meta.ImplFn { name: "code", overflow: std.meta.OverflowMode.Default, body: match_body }],
+        fns: [
+            std.meta.ImplFn { name: "code", overflow: std.meta.OverflowMode.Default, body: code_body },
+            std.meta.ImplFn { name: "decode", overflow: std.meta.OverflowMode.Default, body: decode_body },
+        ],
     }
     std.meta.items(b, [item])
 }

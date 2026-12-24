@@ -1,5 +1,7 @@
-/// Native example bot for `discord_http`: a counter with buttons and a rename modal, a poll,
-/// weather autocomplete and a background command.
+/// Native example bot for `discord_http`: one UI type per message (a counter, a poll, a weather
+/// screen and a background fetch), each implementing `discord_http.Ui` with its own state struct
+/// and event enum. The counter has buttons, a step select and a rename modal; weather has an
+/// autocomplete; `/slow` is a background command.
 ///
 /// Environment: `DISCORD_PUBLIC_KEY` (hex Ed25519 public key), `DISCORD_APPLICATION_ID`,
 /// `DISCORD_BOT_TOKEN`, optional `DISCORD_GUILD_ID` and `PORT` (default 8080).
@@ -10,16 +12,17 @@ namespace counter_bot
 /// The cities offered by `/weather` autocomplete.
 priv const CITIES: Vec<str> = ["Amsterdam", "Berlin", "Lisbon", "London", "Madrid", "Paris", "Porto", "Tokyo"]
 
-/// One screen of the example bot; the whole stored state of a view.
+// ── Counter UI ────────────────────────────────────────────────────────────────────────────────
+
+/// The state of a counter message.
 @derive(std.Json, std.Eq, std.Show)
-pub enum CounterState {
-    Counter { title: str, count: i64 },
-    Poll { question: str, yes: i64, no: i64 },
-    Weather { city: str },
-    Slow { url: str },
+pub struct CounterState {
+    pub title: str = "Counter",
+    pub count: i64 = 0,
+    pub step: i64 = 1,
 }
 
-/// Every component interaction the example handles; event codes are the variant names.
+/// Every component interaction of the counter message.
 @derive(discord_http.Event, std.Json, std.Eq, std.Show)
 pub enum CounterEvent {
     Increment,
@@ -27,55 +30,226 @@ pub enum CounterEvent {
     Reset,
     Rename,
     RenameSubmit { title: str },
+    Step { values: Vec<str> },
+}
+
+impl discord_http.Ui for CounterState {
+    fn view(state: CounterState) -> discord_http.View {
+        discord_http.view()
+            .text("**${state.title}**")
+            .text("Count: ${state.count} (step ${state.step})")
+            .row([
+                discord_http.button_style("+${state.step}", CounterEvent.Increment, .Primary),
+                discord_http.button_style("-${state.step}", CounterEvent.Decrement, .Secondary),
+                discord_http.button_style("Reset", CounterEvent.Reset, .Secondary),
+                discord_http.button_style("Rename", CounterEvent.Rename, .Secondary),
+            ])
+            .row([
+                discord_http.string_select(
+                    "Step",
+                    [
+                        discord_http.option("1", "1"),
+                        discord_http.option("5", "5"),
+                        discord_http.option("10", "10"),
+                    ],
+                    CounterEvent.Step { values: [] },
+                ),
+            ])
+    }
+
+    fn update(state: CounterState, input: discord_http.EventInput) -> discord_http.Update<CounterState> {
+        match CounterEvent.decode(input.code, input) {
+            .Some(event) => match event {
+                .Increment => discord_http.Update.Render {
+                    state: CounterState { count: state.count + state.step, ..state.clone() },
+                },
+                .Decrement => discord_http.Update.Render {
+                    state: CounterState { count: state.count - state.step, ..state.clone() },
+                },
+                .Reset => discord_http.Update.Render {
+                    state: CounterState { count: 0i64, ..state.clone() },
+                },
+                .Rename => discord_http.Update.OpenModal { state: state.clone(), modal: rename_modal() },
+                .RenameSubmit { title } => discord_http.Update.Render {
+                    state: CounterState { title: title.clone(), ..state.clone() },
+                },
+                .Step { values } => {
+                    let picked: str = if values.len() != 0u64 { values[0].clone() } else { "1" }
+                    let step: i64 = try {
+                        std.text.parse_i64(picked)?
+                    } catch {
+                        std.Malformed { .. } | std.Overflow { .. } => 1i64,
+                    }
+                    discord_http.Update.Render { state: CounterState { step, ..state.clone() } }
+                },
+            },
+            .None => discord_http.Update.Render { state: state.clone() },
+        }
+    }
+}
+
+/// The modal opened by the counter's Rename button; its text input fills `RenameSubmit.title`.
+priv fn rename_modal() -> discord_http.Modal {
+    discord_http.modal("Rename counter", CounterEvent.RenameSubmit { title: "" })
+        .label("Title", discord_http.text_input_field("title", "Counter title"))
+}
+
+// ── Poll UI ───────────────────────────────────────────────────────────────────────────────────
+
+/// The state of a poll message.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PollState {
+    pub question: str = "",
+    pub yes: i64 = 0,
+    pub no: i64 = 0,
+}
+
+/// Every component interaction of the poll message.
+@derive(Copy, discord_http.Event, std.Json, std.Eq, std.Show)
+pub enum PollEvent {
     VoteYes,
     VoteNo,
 }
 
-/// The bot's commands, view and update.
+impl discord_http.Ui for PollState {
+    fn view(state: PollState) -> discord_http.View {
+        discord_http.view()
+            .text("**${state.question}**")
+            .text("Yes: ${state.yes} | No: ${state.no}")
+            .row([
+                discord_http.button_style("Yes", PollEvent.VoteYes, .Success),
+                discord_http.button_style("No", PollEvent.VoteNo, .Danger),
+            ])
+    }
+
+    fn update(state: PollState, input: discord_http.EventInput) -> discord_http.Update<PollState> {
+        match PollEvent.decode(input.code, input) {
+            .Some(event) => match event {
+                .VoteYes => discord_http.Update.Render {
+                    state: PollState { yes: state.yes + 1i64, ..state.clone() },
+                },
+                .VoteNo => discord_http.Update.Render {
+                    state: PollState { no: state.no + 1i64, ..state.clone() },
+                },
+            },
+            .None => discord_http.Update.Render { state: state.clone() },
+        }
+    }
+}
+
+// ── Weather UI ───────────────────────────────────────────────────────────────────────────────
+
+/// The state of a weather message.
+@derive(std.Json, std.Eq, std.Show)
+pub struct WeatherState {
+    pub city: str = "",
+    pub details: bool = false,
+}
+
+/// Every component interaction of the weather message.
+@derive(Copy, discord_http.Event, std.Json, std.Eq, std.Show)
+pub enum WeatherEvent {
+    Details,
+}
+
+impl discord_http.Ui for WeatherState {
+    fn view(state: WeatherState) -> discord_http.View {
+        let v: discord_http.View = discord_http.view()
+            .text("**Weather**")
+            .text("City: ${state.city}")
+        if state.details {
+            v.text("Details: clear skies.").row([discord_http.button("Hide", WeatherEvent.Details)])
+        } else {
+            v.row([discord_http.button("Details", WeatherEvent.Details)])
+        }
+    }
+
+    fn update(state: WeatherState, input: discord_http.EventInput) -> discord_http.Update<WeatherState> {
+        match WeatherEvent.decode(input.code, input) {
+            .Some(.Details) => discord_http.Update.Render {
+                state: WeatherState { details: !state.details, ..state.clone() },
+            },
+            .None => discord_http.Update.Render { state: state.clone() },
+        }
+    }
+}
+
+// ── Slow UI ───────────────────────────────────────────────────────────────────────────────────
+
+/// The state of a background fetch message.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SlowState {
+    pub url: str = "",
+    pub fetched: bool = false,
+}
+
+/// Every component interaction of the background fetch message.
+@derive(Copy, discord_http.Event, std.Json, std.Eq, std.Show)
+pub enum SlowEvent {
+    Toggle,
+}
+
+impl discord_http.Ui for SlowState {
+    fn view(state: SlowState) -> discord_http.View {
+        let status: str = if state.fetched { "fetched" } else { "not fetched" }
+        discord_http.view()
+            .text("**Fetched**")
+            .text("URL: ${state.url}")
+            .text("Status: ${status}")
+            .row([discord_http.button("Toggle", SlowEvent.Toggle)])
+    }
+
+    fn update(state: SlowState, input: discord_http.EventInput) -> discord_http.Update<SlowState> {
+        match SlowEvent.decode(input.code, input) {
+            .Some(.Toggle) => discord_http.Update.Render {
+                state: SlowState { fetched: !state.fetched, ..state.clone() },
+            },
+            .None => discord_http.Update.Render { state: state.clone() },
+        }
+    }
+}
+
+// ── Commands ──────────────────────────────────────────────────────────────────────────────────
+
+/// The bot's commands; each command returns the UI type of the message it opens.
 @derive(discord_http.Commands)
 pub service CounterUi {
     @discord_http.command(description: "Start a counter")
     fn counter(@discord_http.option.Option(description: "Starting count") start: i64) -> CounterState
 
     @discord_http.command(description: "Start a poll")
-    fn poll(@discord_http.option.Option(description: "Poll question") question: str) -> CounterState
+    fn poll(@discord_http.option.Option(description: "Poll question") question: str) -> PollState
 
     @discord_http.command(description: "Show the weather for a city")
     fn weather(
         @discord_http.option.Option(description: "City", autocomplete: "city") city: str,
-    ) -> CounterState
+    ) -> WeatherState
 
     @discord_http.command(description: "Fetch a URL in the background", background: true)
-    fn slow(@discord_http.option.Option(description: "URL to fetch") url: str) -> CounterState
+    fn slow(@discord_http.option.Option(description: "URL to fetch") url: str) -> SlowState
         fails { std.tasks.Cancelled }
 
     @discord_http.autocomplete
     fn city(query: str) -> Vec<discord_http.Choice>
-
-    @discord_http.render
-    fn view(state: CounterState) -> discord_http.View
-
-    @discord_http.update
-    fn update(state: CounterState, event: CounterEvent) -> discord_http.Update<CounterState>
 }
 
 /// The implementation of [[CounterUi]].
 pub layer CounterLive: CounterUi needs { discord_http.Session, std.tasks.Tasks } {
     fn counter(start: i64) -> CounterState {
-        CounterState.Counter { title: "Counter", count: start }
+        CounterState { count: start }
     }
 
-    fn poll(question: str) -> CounterState {
-        CounterState.Poll { question: question.clone(), yes: 0i64, no: 0i64 }
+    fn poll(question: str) -> PollState {
+        PollState { question: question.clone(), yes: 0i64, no: 0i64 }
     }
 
-    fn weather(city: str) -> CounterState {
-        CounterState.Weather { city: city.clone() }
+    fn weather(city: str) -> WeatherState {
+        WeatherState { city: city.clone() }
     }
 
-    fn slow(url: str) -> CounterState fails { std.tasks.Cancelled } {
+    fn slow(url: str) -> SlowState fails { std.tasks.Cancelled } {
         std.tasks.sleep(std.time.millis(1000))?
-        CounterState.Slow { url: url.clone() }
+        SlowState { url: url.clone() }
     }
 
     fn city(query: str) -> Vec<discord_http.Choice> {
@@ -88,105 +262,18 @@ pub layer CounterLive: CounterUi needs { discord_http.Session, std.tasks.Tasks }
         }
         out
     }
-
-    fn view(state: CounterState) -> discord_http.View {
-        match state {
-            .Counter { title, count } => discord_http.view()
-                .text("**${title}**")
-                .text("Count: ${count}")
-                .row([
-                    discord_http.button_style("+1", CounterEvent.Increment, .Primary),
-                    discord_http.button_style("-1", CounterEvent.Decrement, .Secondary),
-                    discord_http.button_style("Reset", CounterEvent.Reset, .Secondary),
-                    discord_http.button_style("Rename", CounterEvent.Rename, .Secondary),
-                ]),
-            .Poll { question, yes, no } => discord_http.view()
-                .text("**${question}**")
-                .text("Yes: ${yes} | No: ${no}")
-                .row([
-                    discord_http.button_style("Yes", CounterEvent.VoteYes, .Success),
-                    discord_http.button_style("No", CounterEvent.VoteNo, .Danger),
-                ]),
-            .Weather { city } => discord_http.view()
-                .text("**Weather**")
-                .text("City: ${city}"),
-            .Slow { url } => discord_http.view()
-                .text("**Fetched**")
-                .text("URL: ${url}"),
-        }
-    }
-
-    fn update(state: CounterState, event: CounterEvent) -> discord_http.Update<CounterState> {
-        match (state.clone(), event) {
-            (.Counter { title, count }, .Increment) => discord_http.Update.Render {
-                state: CounterState.Counter { title: title.clone(), count: count + 1i64 },
-            },
-            (.Counter { title, count }, .Decrement) => discord_http.Update.Render {
-                state: CounterState.Counter { title: title.clone(), count: count - 1i64 },
-            },
-            (.Counter { title, .. }, .Reset) => discord_http.Update.Render {
-                state: CounterState.Counter { title: title.clone(), count: 0i64 },
-            },
-            (.Counter { title, count }, .Rename) => discord_http.Update.OpenModal {
-                state: CounterState.Counter { title: title.clone(), count },
-                modal: rename_modal(),
-            },
-            (.Counter { count, .. }, .RenameSubmit { title }) => discord_http.Update.Render {
-                state: CounterState.Counter { title: title.clone(), count },
-            },
-            (.Poll { question, yes, no }, .VoteYes) => discord_http.Update.Render {
-                state: CounterState.Poll { question: question.clone(), yes: yes + 1i64, no },
-            },
-            (.Poll { question, yes, no }, .VoteNo) => discord_http.Update.Render {
-                state: CounterState.Poll { question: question.clone(), yes, no: no + 1i64 },
-            },
-            _ => discord_http.Update.Render { state: state.clone() },
-        }
-    }
 }
 
-/// The modal opened by the counter's Rename button; its text input fills `RenameSubmit.title`.
-priv fn rename_modal() -> discord_http.Modal {
-    discord_http.modal("Rename counter", CounterEvent.RenameSubmit { title: "" })
-        .label("Title", discord_http.text_input_field("title", "Counter title"))
-}
-
-/// Reads the required bot configuration and runs `sync` or the HTTP server.
+/// Reads the bot configuration from the environment and runs `sync` or the HTTP server.
 pub fn main() -> u8 needs { std.sys.Host } {
-    let args: Vec<str> = std.os.args()
-
-    let public_key_hex: str = match std.sys.Env.var("DISCORD_PUBLIC_KEY") {
-        .Some(value) => value.clone(),
-        .None => {
-            std.sys.Stdio.eprintln("counter_bot: DISCORD_PUBLIC_KEY is required")
-            return 1u8
-        },
-    }
-    let application_id: str = match std.sys.Env.var("DISCORD_APPLICATION_ID") {
-        .Some(value) => value.clone(),
-        .None => {
-            std.sys.Stdio.eprintln("counter_bot: DISCORD_APPLICATION_ID is required")
-            return 1u8
-        },
-    }
-    let bot_token: str = match std.sys.Env.var("DISCORD_BOT_TOKEN") {
-        .Some(value) => value.clone(),
-        .None => {
-            std.sys.Stdio.eprintln("counter_bot: DISCORD_BOT_TOKEN is required")
-            return 1u8
-        },
-    }
-
     let config: discord_http.Config = try {
-        discord_http.Config.from_hex(public_key_hex)?
+        discord_http.Config.from_env()?
     } catch {
-        std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("counter_bot: DISCORD_PUBLIC_KEY must be 64 hex characters")
+        err => {
+            std.sys.Stdio.eprintln("counter_bot: ${err.describe()}")
             return 1u8
         },
     }
-    config.application_id = application_id.clone()
-    config.bot_token = bot_token.clone()
 
     let port: u16 = match std.sys.Env.var("PORT") {
         .Some(text) => try {
@@ -200,56 +287,13 @@ pub fn main() -> u8 needs { std.sys.Host } {
         .None => 8080u16,
     }
 
-    let scope: discord_http.Scope = match std.sys.Env.var("DISCORD_GUILD_ID") {
-        .Some(id) => if id.len != 0u64 { discord_http.Scope.Guild { id } } else { discord_http.Scope.Global },
-        .None => discord_http.Scope.Global,
-    }
-
-    if args.len() != 0u64 && args[0] == "sync" {
-        let synced: bool = provide {
-            std.Log.Null,
-            http.Client.Host,
-        } {
-            CounterUi.sync(config, scope)
-        }
-        if !synced {
-            std.sys.Stdio.eprintln("counter_bot: command sync failed")
-            return 1u8
-        }
-        std.sys.Stdio.eprintln("counter_bot: commands synced")
-        return 0u8
-    }
-
-    let code: u8 = provide {
-        std.Log.Null,
-        discord_http.Session = discord_http.Session.Jobs,
-        discord_http.Store.Memory,
-        discord_http.Rest.Http,
-        discord_http.Background.Memory,
-        http.Client.Host,
+    provide {
+        discord_http.Defaults,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
         CounterLive,
-        CounterUi.App(config.clone()),
-        CounterUi.Background(config.clone()),
+        CounterUi.App,
+        CounterUi.Background,
     } {
-        try {
-            std.sys.Stdio.eprintln("counter_bot: listening on 127.0.0.1:${port}")
-            discord_http.serve(port)?
-            0u8
-        } catch {
-            std.sys.IoError { kind, .. } => {
-                std.sys.Stdio.eprintln("counter_bot: server failed: ${kind}")
-                1u8
-            },
-            http.RouteConflict.Duplicate { .. }
-            | http.RouteConflict.AmbiguousParam { .. }
-            | http.RouteConflict.AmbiguousAffix { .. }
-            | http.RouteConflict.DuplicateRouteId { .. }
-            | http.RouteConflict.InvalidPattern { .. }
-            | http.RouteConflict.BacktrackLimitExceeded { .. } => {
-                std.sys.Stdio.eprintln("counter_bot: route conflict")
-                1u8
-            },
-        }
+        CounterUi.run(port)
     }
-    code
 }

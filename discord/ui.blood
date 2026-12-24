@@ -1,0 +1,30 @@
+/// The per-UI contract: one state type per message/UI, implementing `Ui` to render itself and
+/// handle component/modal events.
+namespace discord_http
+
+/// The reactive contract of one UI state type. `view` renders the message; `update` handles an
+/// incoming component or modal event and returns the next effect. State must also derive
+/// `std.Json` (the runtime persists it in the view record) and each distinct UI type gets a
+/// stable tag (its full type path) stored in `ViewRecord.ui`.
+///
+/// `input` is the `discord_http.EventInput` of the interaction: `input.code` is the event code
+/// (the part of `custom_id` after its first `:`), the payload fields carry select `values`,
+/// `resolved_json` and modal `fields`. Decode a typed event with
+/// `MyEvent.decode(input.code, input)`.
+///
+/// Implementations are pure: Blood refuses `needs` (and so `fails`) on impl methods, so a `Ui`
+/// implementation cannot call services like `discord_http.context()` or `discord_http.config()`.
+pub trait Ui {
+    fn view(state: Self) -> discord_http.View
+    fn update(state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>
+}
+
+/// Renders `state` through its `Ui` implementation.
+pub fn ui_view<S: Ui>(state: S) -> discord_http.View {
+    Ui.view(state)
+}
+
+/// Applies `input` to `state` through its `Ui` implementation.
+pub fn ui_update<S: Ui>(state: S, input: discord_http.EventInput) -> discord_http.Update<S> {
+    Ui.update(state, input)
+}

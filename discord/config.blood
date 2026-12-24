@@ -35,13 +35,19 @@ pub fn Config.from_hex(public_key_hex: str) -> Config fails { std.Malformed } {
     Config { public_key: PublicKey.from_hex(public_key_hex)? }
 }
 
-/// Why [[Config.from_env]] failed.
+/// Why a Config could not be built.
 @derive(std.Eq, std.Show)
 pub enum ConfigError {
-    /// A required environment variable was unset or empty.
+    /// A required environment variable or config key was unset or empty.
     Missing { name: str },
     /// `DISCORD_PUBLIC_KEY` was not a 64-character hex Ed25519 public key.
     InvalidPublicKey { reason: str },
+    /// A TOML config document could not be parsed.
+    MalformedToml { reason: str },
+    /// A JSON config document could not be parsed.
+    MalformedJson { reason: str },
+    /// A config field had the wrong type or value.
+    InvalidField { name: str, reason: str },
 }
 
 /// Human-readable message for a configuration error.
@@ -49,6 +55,9 @@ pub fn ConfigError.describe(e: ConfigError) -> str {
     match e {
         .Missing { name } => "${name} is required",
         .InvalidPublicKey { reason } => "invalid DISCORD_PUBLIC_KEY: ${reason}",
+        .MalformedToml { reason } => "malformed TOML: ${reason}",
+        .MalformedJson { reason } => "malformed JSON: ${reason}",
+        .InvalidField { name, reason } => "invalid ${name}: ${reason}",
     }
 }
 
@@ -80,6 +89,264 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { ConfigError } {
         public_key,
         application_id,
         bot_token,
+    }
+}
+
+// ── Config files (TOML default, JSON on .json) ────────────────────────────────────────────
+
+/// Parses the `public_key` field (64 hex characters) into a `PublicKey`.
+priv fn config_public_key(public_key_hex: str) -> PublicKey fails { ConfigError } {
+    try {
+        PublicKey.from_hex(public_key_hex)?
+    } catch {
+        std.Malformed { .. } => fail ConfigError.InvalidField {
+            name: "public_key",
+            reason: "must be 64 hex characters",
+        },
+    }
+}
+
+/// The `view_ttl_ns` field: a non-negative integer of nanoseconds.
+priv fn config_view_ttl_ns(value: i64) -> u64 fails { ConfigError } {
+    if value < 0i64 {
+        fail ConfigError.InvalidField { name: "view_ttl_ns", reason: "must be a non-negative integer" }
+    }
+    value.to_u64()
+}
+
+/// `opt` when present, otherwise `default`.
+priv fn str_or(opt: Option<str>, default: str) -> str {
+    match opt {
+        .Some(value) => value.clone(),
+        .None => default.clone(),
+    }
+}
+
+/// The string under `name` in a TOML table: `None` when absent, `InvalidField` when not a string.
+priv fn toml_opt_str(table: toml.Value, name: str) -> Option<str> fails { ConfigError } {
+    match table.get(name) {
+        .None => Option.None,
+        .Some(v) => match v {
+            toml.Value.Str { v: value } => Option.Some(value.clone()),
+            _ => fail ConfigError.InvalidField { name: name.clone(), reason: "must be a string" },
+        },
+    }
+}
+
+/// The integer under `name` in a TOML table: `None` when absent, `InvalidField` otherwise.
+priv fn toml_opt_int(table: toml.Value, name: str) -> Option<i64> fails { ConfigError } {
+    match table.get(name) {
+        .None => Option.None,
+        .Some(v) => match v {
+            toml.Value.Int { v: value } => Option.Some(value),
+            _ => fail ConfigError.InvalidField { name: name.clone(), reason: "must be an integer" },
+        },
+    }
+}
+
+/// The table under `name` in a TOML table: `None` when absent, `InvalidField` otherwise.
+priv fn toml_opt_table(table: toml.Value, name: str) -> Option<toml.Value> fails { ConfigError } {
+    match table.get(name) {
+        .None => Option.None,
+        .Some(v) => match v.clone() {
+            toml.Value.Table { .. } => Option.Some(v.clone()),
+            _ => fail ConfigError.InvalidField { name: name.clone(), reason: "must be a table" },
+        },
+    }
+}
+
+/// The string under `name` in a JSON object: `None` when absent, `InvalidField` otherwise.
+priv fn json_opt_str(doc: std.json.Value, name: str) -> Option<str> fails { ConfigError } {
+    match doc.get_view(name) {
+        .None => Option.None,
+        .Some(vref) => match vref.to_owned() {
+            std.json.Value.Str { value } => Option.Some(value.clone()),
+            _ => fail ConfigError.InvalidField { name: name.clone(), reason: "must be a string" },
+        },
+    }
+}
+
+/// The integer under `name` in a JSON object: `None` when absent, `InvalidField` otherwise.
+priv fn json_opt_int(doc: std.json.Value, name: str) -> Option<i64> fails { ConfigError } {
+    match doc.get_view(name) {
+        .None => Option.None,
+        .Some(vref) => match std.json.Value.as_i64(vref.to_owned()) {
+            .Some(value) => Option.Some(value),
+            .None => fail ConfigError.InvalidField { name: name.clone(), reason: "must be an integer" },
+        },
+    }
+}
+
+/// The object under `name` in a JSON object: `None` when absent, `InvalidField` otherwise.
+priv fn json_opt_table(doc: std.json.Value, name: str) -> Option<std.json.Value> fails { ConfigError } {
+    match doc.get_view(name) {
+        .None => Option.None,
+        .Some(vref) => {
+            let value: std.json.Value = vref.to_owned()
+            if value.is_object() {
+                Option.Some(value)
+            } else {
+                fail ConfigError.InvalidField { name: name.clone(), reason: "must be an object" }
+            }
+        },
+    }
+}
+
+/// Applies a TOML `[strings]` table onto the default Strings.
+priv fn toml_strings(table: toml.Value) -> Strings fails { ConfigError } {
+    let defaults: Strings = Strings {}
+    let out: Strings = Strings {}
+    let expired: Option<str> = toml_opt_str(table, "expired")?
+    out.expired = str_or(expired, defaults.expired)
+    let failed: Option<str> = toml_opt_str(table, "failed")?
+    out.failed = str_or(failed, defaults.failed)
+    let unknown: Option<str> = toml_opt_str(table, "unknown_command")?
+    out.unknown_command = str_or(unknown, defaults.unknown_command)
+    let invalid: Option<str> = toml_opt_str(table, "invalid_view")?
+    out.invalid_view = str_or(invalid, defaults.invalid_view)
+    out
+}
+
+/// Applies a JSON `strings` object onto the default Strings.
+priv fn json_strings(doc: std.json.Value) -> Strings fails { ConfigError } {
+    let defaults: Strings = Strings {}
+    let out: Strings = Strings {}
+    let expired: Option<str> = json_opt_str(doc, "expired")?
+    out.expired = str_or(expired, defaults.expired)
+    let failed: Option<str> = json_opt_str(doc, "failed")?
+    out.failed = str_or(failed, defaults.failed)
+    let unknown: Option<str> = json_opt_str(doc, "unknown_command")?
+    out.unknown_command = str_or(unknown, defaults.unknown_command)
+    let invalid: Option<str> = json_opt_str(doc, "invalid_view")?
+    out.invalid_view = str_or(invalid, defaults.invalid_view)
+    out
+}
+
+/// Builds a Config from a TOML document.
+///
+/// Keys: `public_key` (64 hex characters, required), `application_id` (string, required
+/// non-empty), `bot_token` (string, default `""`), `endpoint_path` (string, default `"/"`),
+/// `view_ttl_ns` (integer, default `DEFAULT_TTL_NS`) and the optional `[strings]` table
+/// (`expired`, `failed`, `unknown_command`, `invalid_view`, each a string). Unknown keys are
+/// ignored; wrong types or bad values are `ConfigError.InvalidField`.
+///
+/// ```toml
+/// public_key = "64 hex characters"
+/// application_id = "123456789012345678"
+/// bot_token = "bot token"
+/// endpoint_path = "/"
+/// view_ttl_ns = 3600000000000
+///
+/// [strings]
+/// expired = "This interaction expired."
+/// ```
+pub fn Config.from_toml(text: str) -> Config fails { ConfigError } {
+    let doc: toml.Value = try {
+        toml.parse(text)?
+    } catch {
+        toml.Error { line, col, msg, .. } => fail ConfigError.MalformedToml {
+            reason: "line ${line}, column ${col}: ${msg}",
+        },
+    }
+    let public_key_opt: Option<str> = toml_opt_str(doc, "public_key")?
+    let public_key_hex: str = match public_key_opt {
+        .Some(value) => value,
+        .None => fail ConfigError.Missing { name: "public_key" },
+    }
+    let public_key: PublicKey = config_public_key(public_key_hex)?
+    let application_id_opt: Option<str> = toml_opt_str(doc, "application_id")?
+    let application_id: str = match application_id_opt {
+        .Some(value) => value,
+        .None => fail ConfigError.Missing { name: "application_id" },
+    }
+    if application_id.len == 0u64 {
+        fail ConfigError.Missing { name: "application_id" }
+    }
+    let bot_token_opt: Option<str> = toml_opt_str(doc, "bot_token")?
+    let bot_token: str = str_or(bot_token_opt, "")
+    let endpoint_opt: Option<str> = toml_opt_str(doc, "endpoint_path")?
+    let endpoint_path: str = str_or(endpoint_opt, "/")
+    let view_ttl_opt: Option<i64> = toml_opt_int(doc, "view_ttl_ns")?
+    let view_ttl_ns: u64 = match view_ttl_opt {
+        .Some(value) => config_view_ttl_ns(value)?,
+        .None => DEFAULT_TTL_NS,
+    }
+    let strings_opt: Option<toml.Value> = toml_opt_table(doc, "strings")?
+    let strings: Strings = match strings_opt {
+        .Some(table) => toml_strings(table)?,
+        .None => Strings {},
+    }
+    Config {
+        public_key,
+        application_id,
+        bot_token,
+        endpoint_path,
+        view_ttl_ns,
+        strings,
+    }
+}
+
+/// Builds a Config from a JSON object document (same keys as [[Config.from_toml]], with
+/// `strings` as an object). Unknown keys are ignored; wrong types or bad values are
+/// `ConfigError.InvalidField`.
+pub fn Config.from_json(text: str) -> Config fails { ConfigError } {
+    let doc: std.json.Value = try {
+        std.json.decode<std.json.Value>(text)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail ConfigError.MalformedJson {
+            reason: "at byte ${at}: expected ${expected}",
+        },
+    }
+    if !doc.is_object() {
+        fail ConfigError.MalformedJson { reason: "the config must be a JSON object" }
+    }
+    let public_key_opt: Option<str> = json_opt_str(doc, "public_key")?
+    let public_key_hex: str = match public_key_opt {
+        .Some(value) => value,
+        .None => fail ConfigError.Missing { name: "public_key" },
+    }
+    let public_key: PublicKey = config_public_key(public_key_hex)?
+    let application_id_opt: Option<str> = json_opt_str(doc, "application_id")?
+    let application_id: str = match application_id_opt {
+        .Some(value) => value,
+        .None => fail ConfigError.Missing { name: "application_id" },
+    }
+    if application_id.len == 0u64 {
+        fail ConfigError.Missing { name: "application_id" }
+    }
+    let bot_token_opt: Option<str> = json_opt_str(doc, "bot_token")?
+    let bot_token: str = str_or(bot_token_opt, "")
+    let endpoint_opt: Option<str> = json_opt_str(doc, "endpoint_path")?
+    let endpoint_path: str = str_or(endpoint_opt, "/")
+    let view_ttl_opt: Option<i64> = json_opt_int(doc, "view_ttl_ns")?
+    let view_ttl_ns: u64 = match view_ttl_opt {
+        .Some(value) => config_view_ttl_ns(value)?,
+        .None => DEFAULT_TTL_NS,
+    }
+    let strings_opt: Option<std.json.Value> = json_opt_table(doc, "strings")?
+    let strings: Strings = match strings_opt {
+        .Some(table) => json_strings(table)?,
+        .None => Strings {},
+    }
+    Config {
+        public_key,
+        application_id,
+        bot_token,
+        endpoint_path,
+        view_ttl_ns,
+        strings,
+    }
+}
+
+/// Builds a Config from a file: TOML by default, JSON when `path` ends with `.json`. The text is
+/// read with `std.sys.Fs.read_text`, so `std.sys.IoError` (missing/unreadable file) and
+/// `std.Malformed` (non-UTF-8 bytes) propagate; parse and field errors are `ConfigError`.
+pub fn Config.from_file(path: str) -> Config needs { std.sys.Fs } fails { ConfigError, std.sys.IoError, std.Malformed } {
+    let text: str = std.sys.Fs.read_text(path)?
+    if path.ends_with(".json") {
+        Config.from_json(text)?
+    } else {
+        Config.from_toml(text)?
     }
 }
 

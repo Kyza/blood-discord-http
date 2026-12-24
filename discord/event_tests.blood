@@ -1,7 +1,8 @@
-/// Tests for the Event trait and its use as a generic bound.
+/// Tests for the Event trait, its generic bound and `@derive(discord_http.Event)`'s `code` and
+/// `decode`.
 namespace discord_http
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 priv enum PingEvent {
     Ping,
     Pong { n: u64 },
@@ -14,6 +15,15 @@ impl Event for PingEvent {
             .Pong { .. } => "Pong",
         }
     }
+
+    fn decode(code: str, input: EventInput) -> Option<Self> {
+        let _ = input
+        match code {
+            "Ping" => Option.Some(PingEvent.Ping),
+            "Pong" => Option.Some(PingEvent.Pong { n: 0u64 }),
+            _ => Option.None,
+        }
+    }
 }
 
 priv fn code_of<E: Event>(event: E) -> str {
@@ -24,6 +34,9 @@ test "Event.code returns the variant code" {
     assert Event.code(PingEvent.Ping) == "Ping"
     assert PingEvent.Ping.code() == "Ping"
     assert PingEvent.Pong { n: 3u64 }.code() == "Pong"
+    assert PingEvent.decode("Pong", EventInput {}) == Option<PingEvent>.Some(PingEvent.Pong { n: 0u64 })
+    let unknown: Option<PingEvent> = PingEvent.decode("Nope", EventInput {})
+    assert unknown is .None
 }
 
 test "Event bound works through a generic helper and into a component" {
@@ -39,6 +52,14 @@ priv enum DerivedEvent {
     Dec,
     Pick { values: Vec<str> },
     Name { name: str, n: i64 },
+    Flag { flag: bool },
+    Raw { event: discord_http.RawEvent },
+}
+
+@derive(discord_http.Event)
+priv enum PlainEvent {
+    Inc,
+    Pick { values: Vec<str> },
 }
 
 test "@derive(discord_http.Event) generates code for every variant" {
@@ -46,7 +67,94 @@ test "@derive(discord_http.Event) generates code for every variant" {
     assert Event.code(DerivedEvent.Dec) == "Dec"
     assert DerivedEvent.Pick { values: ["a"] }.code() == "Pick"
     assert DerivedEvent.Name { name: "x", n: 1i64 }.code() == "Name"
+    assert DerivedEvent.Flag { flag: true }.code() == "Flag"
+    assert DerivedEvent.Raw { event: RawEvent {} }.code() == "Raw"
     let c: Component = discord_http.button("x", DerivedEvent.Pick { values: ["a", "b"] })
     assert c.event == Option<str>.Some("Pick")
     assert Event.code(DerivedEvent.Inc) == "Inc"
+}
+
+test "@derive(discord_http.Event) generates decode for every field type" {
+    match DerivedEvent.decode("Inc", EventInput {}) {
+        .Some(ev) => assert ev is DerivedEvent.Inc,
+        .None => assert false,
+    }
+    match PlainEvent.decode("Pick", EventInput { values: ["a", "b"] }) {
+        .Some(ev) => match ev {
+            .Pick { values } => assert values == ["a", "b"],
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    match DerivedEvent.decode(
+        "Name",
+        EventInput {
+            custom_id: "123:Name",
+            code: "Name",
+            fields: [
+                EventField { name: "name", value: "Alice" },
+                EventField { name: "n", value: "42" },
+            ],
+        },
+    ) {
+        .Some(ev) => match ev {
+            .Name { name, n } => {
+                assert name == "Alice"
+                assert n == 42i64
+            }
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    match DerivedEvent.decode(
+        "Flag",
+        EventInput {
+            fields: [EventField { name: "flag", has_bool: true, bool_value: true }],
+        },
+    ) {
+        .Some(ev) => match ev {
+            .Flag { flag } => assert flag,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    match DerivedEvent.decode(
+        "Pick",
+        EventInput {
+            fields: [EventField { name: "values", values: ["x", "y"] }],
+        },
+    ) {
+        .Some(ev) => match ev {
+            .Pick { values } => assert values == ["x", "y"],
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "@derive(discord_http.Event) decode falls back to a single RawEvent field variant" {
+    let input: EventInput = EventInput {
+        custom_id: "123:Fancy",
+        code: "Fancy",
+        component_type: 33u64,
+        values: ["one", "two"],
+        resolved_json: "{\"a\":1}",
+    }
+    match DerivedEvent.decode("Fancy", input) {
+        .Some(ev) => match ev {
+            .Raw { event } => {
+                assert event.custom_id == "123:Fancy"
+                assert event.component_type == 33u64
+                assert event.values == ["one", "two"]
+                assert event.resolved_json == "{\"a\":1}"
+            }
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "@derive(discord_http.Event) decode returns None for an unknown code without a RawEvent variant" {
+    let unknown: Option<PlainEvent> = PlainEvent.decode("Mystery", EventInput { custom_id: "123:Mystery", code: "Mystery" })
+    assert unknown is .None
 }

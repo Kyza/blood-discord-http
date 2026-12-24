@@ -324,6 +324,7 @@ test "Update.Followup with files posts multipart/form-data through Rest.followup
             DemoState {},
             reply,
             false,
+            "discord_http.DemoState",
         )
         assert res.status == 200u16
         match res.body {
@@ -355,7 +356,8 @@ test "App routes on config.endpoint_path and answers unmatched paths with 404" {
     }
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -382,7 +384,8 @@ test "config.view_ttl_ns controls the idle expiry" {
     }
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -407,7 +410,8 @@ test "the runtime leaves the ambient session after a request" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,

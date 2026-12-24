@@ -109,42 +109,39 @@ Create `main.blood`:
 namespace my_bot
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct BotState {
+pub struct Counter {
     pub count: i64 = 0,
 }
 
 @derive(discord_http.Event, std.Json, std.Eq, std.Show)
-pub enum BotEvent {
+pub enum CounterEvent {
     Inc,
+}
+
+impl discord_http.Ui for Counter {
+    fn view(state: Counter) -> discord_http.View {
+        discord_http.view()
+            .text("Count: ${state.count}")
+            .row([discord_http.button("+1", CounterEvent.Inc)])
+    }
+
+    fn update(state: Counter, input: discord_http.EventInput) -> discord_http.Update<Counter> {
+        match CounterEvent.decode(input.code, input) {
+            .Some(.Inc) => discord_http.Update.Render { state: Counter { count: state.count + 1i64 } },
+            .None => discord_http.Update.Render { state: state.clone() },
+        }
+    }
 }
 
 @derive(discord_http.Commands)
 pub service BotUi {
     @discord_http.command(description: "Start a counter")
-    fn counter(@discord_http.option.Option(description: "Starting count") start: i64) -> BotState
-
-    @discord_http.render
-    fn view(state: BotState) -> discord_http.View
-
-    @discord_http.update
-    fn update(state: BotState, event: BotEvent) -> discord_http.Update<BotState>
+    fn counter(@discord_http.option.Option(description: "Starting count") start: i64) -> Counter
 }
 
-pub layer BotLive: BotUi needs { discord_http.Session } {
-    fn counter(start: i64) -> BotState {
-        BotState { count: start }
-    }
-
-    fn view(state: BotState) -> discord_http.View {
-        discord_http.view()
-            .text("Count: ${state.count}")
-            .row([discord_http.button("+1", BotEvent.Inc)])
-    }
-
-    fn update(state: BotState, event: BotEvent) -> discord_http.Update<BotState> {
-        match event {
-            .Inc => discord_http.Update.Render { state: BotState { count: state.count + 1i64 } },
-        }
+pub layer BotLive: BotUi {
+    fn counter(start: i64) -> Counter {
+        Counter { count: start }
     }
 }
 
@@ -159,11 +156,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
     provide {
         discord_http.Defaults,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
         BotLive,
-        BotUi.App(config.clone()),
-        BotUi.Background(config.clone()),
+        BotUi.App,
+        BotUi.Background,
     } {
-        BotUi.run(config, 8080u16)
+        BotUi.run(8080u16)
     }
 }
 ```
@@ -230,7 +228,8 @@ blood run my_bot.main -- sync
 # my_bot: commands synced
 ```
 
-`BotUi.sync(config, discord_http.Scope.Global)` bulk-overwrites your global commands. For
+`BotUi.sync(discord_http.Scope.Global)` (which reads the ambient `discord_http.config()` from the
+provided `Settings`) bulk-overwrites your global commands. For
 instant registration while developing, use `discord_http.Scope.Guild { id: "<guild id>" }`
 instead; global commands can take a while to appear.
 
@@ -253,15 +252,39 @@ are all Discord needs.
 
 ## The reactive model
 
-A bot is one service deriving `discord_http.Commands` with three roles:
+A bot is one service deriving `discord_http.Commands` plus one UI type per kind of message. Each
+UI type is:
 
-1. **State** `S`: any type implementing `std.Json` (usually `@derive(std.Json, ...)`).
-2. **Event** `E`: a non-linear `enum` deriving `discord_http.Event`. The derive generates
-   `code(a: Self) -> str`, which returns the variant name (payload variants included). Event
-   codes are the variant names.
-3. **view/update**: `@discord_http.render fn view(state: S) -> discord_http.View` renders a Components V2
-   view, and `@discord_http.update fn update(state: S, event: E) -> discord_http.Update<S>` returns the
-   next effect. Command methods return either `S` (the initial state) or `discord_http.Update<S>`.
+1. **State** `S`: a named type implementing `std.Json` (usually `@derive(std.Json, ...)`) and
+   `discord_http.Ui`.
+2. **Event** `E`: a non-linear `enum` deriving `discord_http.Event` (or a hand-written impl).
+   The derive generates `code(a: Self) -> str` (the variant name, payload variants included) and
+   `decode(code: str, input: discord_http.EventInput) -> Option<Self>` (fills `str`, `i64`,
+   `bool` and `Vec<str>` fields from the `EventInput`; an unknown code reaches a variant holding a
+   single `discord_http.RawEvent` field, or `None`).
+3. **`impl discord_http.Ui for S`** with:
+   - `fn view(state: S) -> discord_http.View` — renders a Components V2 view;
+   - `fn update(state: S, input: discord_http.EventInput) -> discord_http.Update<S>` — decodes the
+     event (typically `MyEvent.decode(input.code, input)`) and returns the next effect.
+
+Command methods return either a UI type `S` (the initial state) or `discord_http.Update<S>`. The
+service may declare any number of UI types across its commands: two commands may return the same
+UI type, and each command's UI type gets a stable tag (the type's full path, e.g.
+`my_bot.Counter`) stored in `ViewRecord.ui`.
+
+```blood
+pub trait Ui {
+    fn view(state: Self) -> discord_http.View
+    fn update(state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>
+}
+
+pub fn ui_view<S: Ui>(state: S) -> discord_http.View
+pub fn ui_update<S: Ui>(state: S, input: discord_http.EventInput) -> discord_http.Update<S>
+```
+
+`Ui` implementations are pure: impl methods cannot declare `needs`, so they cannot call services
+(no `discord_http.context()`, no `discord_http.config()`). Read the interaction in the command
+method before building the state, or put capability-bearing work there.
 
 ### View identity and `custom_id`
 
@@ -269,12 +292,21 @@ A bot is one service deriving `discord_http.Commands` with three roles:
 - Every event-bound component's `custom_id` is `"{view_key}:{event_code}"` (max 100 characters;
   violation `CustomIdTooLong`). Field-named modal inputs use the field name as the event code,
   e.g. `"{view_key}:title"`.
-- On a component interaction, the runtime parses the view key out of `custom_id`, loads the
-  stored `ViewRecord` for that key, decodes the event from the event code and payload, calls
-  `update`, saves state, renders and validates the new view, and responds.
+- On a command interaction the command runs, its UI type's tag is stored in `ViewRecord.ui`
+  alongside `state_json`, the view is rendered with `discord_http.ui_view(state)`, validated and
+  answered type 4 (or the `Update` effect).
+- On a component or modal interaction, the runtime builds the `EventInput` (`custom_id`, `code`,
+  `component_type`, `values`, `resolved_json`, modal `fields`), loads the stored `ViewRecord` for
+  the view key (the part of `custom_id` before its first `:`), matches `record.ui` to a UI type,
+  decodes `record.state_json` into that concrete type, calls
+  `discord_http.ui_update(state, input)` and applies the returned `discord_http.Update<S>`.
+- A missing or expired record answers ephemeral `config.strings.expired`. A record whose `ui` tag
+  matches no UI type of the service answers ephemeral `config.strings.unknown_command`; a record
+  whose `state_json` does not decode into its UI type answers ephemeral `config.strings.failed`.
 - Unknown component types and unknown event codes can be captured by a `discord_http.RawEvent`
   variant: `Raw { event: discord_http.RawEvent }` with `{ custom_id, component_type, values,
-  resolved_json }`.
+  resolved_json }`. When `decode` answers `None` the UI's `update` decides what to do (for example
+  answer `Update.Reply` with `Reply.ephemeral("Unknown command.")`).
 
 ### `discord_http.Update<S>` effects
 
@@ -326,18 +358,18 @@ Every operation must carry exactly one Discord marker attribute.
 
 | Attribute | Where | Keys / shape |
 |---|---|---|
-| `@discord_http.command(description: "...", name: "...", group: "...", background: true, ephemeral: true, integration_types: "1", contexts: "0,1,2")` | slash command method | `description` required (1-100 chars); `name` defaults to the method name (lowercase, 1-32 chars, Discord's slash-name rule); `group` puts the command as a type 1 subcommand of top-level command `group` (one group level; the group's top-level description is the group name); `background` and `ephemeral` are boolean flags. `integration_types` and `contexts` are optional comma-separated integers emitted as manifest arrays (see [Manifest JSON](#manifest-json)). Returns `S` or `discord_http.Update<S>`. |
-| `@discord_http.render` | `fn view(state: S) -> discord_http.View` | Exactly one per service. May declare `fails`; a failure answers ephemeral `config.strings.failed` and is logged. |
-| `@discord_http.update` | `fn update(state: S, event: E) -> discord_http.Update<S>` | Exactly one per service. `E` must be a non-linear enum with `@derive(discord_http.Event)`. May declare `fails`; a failure answers ephemeral `config.strings.failed` and is logged. |
+| `@discord_http.command(description: "...", name: "...", group: "...", background: true, ephemeral: true, integration_types: "1", contexts: "0,1,2")` | slash command method | `description` required (1-100 chars); `name` defaults to the method name (lowercase, 1-32 chars, Discord's slash-name rule); `group` puts the command as a type 1 subcommand of top-level command `group` (one group level; the group's top-level description is the group name); `background` and `ephemeral` are boolean flags. `integration_types` and `contexts` are optional comma-separated integers emitted as manifest arrays (see [Manifest JSON](#manifest-json)). Returns the UI state type `S` or `discord_http.Update<S>`. |
 | `@discord_http.autocomplete` | `fn city(query: str) -> Vec<discord_http.Choice>` | Zero or more per service, one `query: str` parameter. Linked from a command option by `autocomplete: "city"`. May declare `fails`. |
 | `@discord_http.user_command` | `fn inspect(target: discord_http.User) -> S` or `-> discord_http.Update<S>` | User context-menu command (manifest type 2). Optional `name:`/`description:`/`integration_types:`/`contexts:` on the attribute; manifest emits `{"name":..., "type":2}` plus the optional scope arrays. |
 | `@discord_http.message_command` | `fn quote(target: discord_http.Message) -> S` or `-> discord_http.Update<S>` | Message context-menu command (manifest type 3). Optional `name:`/`description:`/`integration_types:`/`contexts:`; manifest emits `{"name":..., "type":3}` plus the optional scope arrays. |
 | `@discord_http.option.Option(description: "...", min: N, max: N, min_length: N, max_length: N, autocomplete: "city")` | command parameter | Parameter metadata; see below. |
 
-Command methods, `view`, `update` and `autocomplete` methods may declare `fails`; failures are
-caught and answered with ephemeral `config.strings.failed` and logged. An event code that
-matches no variant answers ephemeral `config.strings.unknown_command`, unless the event enum
-has a single-field `discord_http.RawEvent` variant, which captures the raw payload instead.
+There are no `@discord_http.render` / `@discord_http.update` methods: each UI state type implements
+the `discord_http.Ui` trait (`view` and `update`) instead. Command methods and autocomplete methods
+may declare `fails`; failures are caught and answered with ephemeral `config.strings.failed` and
+logged. `Ui.view` / `Ui.update` are pure trait impls, so they cannot declare `needs` or `fails`;
+`Event.decode` answers `None` for an unknown event code unless the event enum has a single-field
+`discord_http.RawEvent` variant, which captures the raw payload instead.
 
 ### Why `@discord_http.option.Option(...)` and not `@Option(...)`
 
@@ -386,7 +418,9 @@ The deriver refuses unsupported option types, linear enums, payload enum variant
 enums, invalid names/descriptions, duplicate option names, required options after optional
 ones, more than 25 options, more than 25 choices, invalid `min`/`max`/`min_length`/`max_length`
 combinations, autocomplete linked to a missing method, and an autocomplete combined with enum
-choices. A service may have only one `@discord_http.render` and one `@discord_http.update`.
+choices. It also refuses a service with no command method, and a command whose return type is not
+a named UI type `S` or `discord_http.Update<S>` (for example `-> str` or
+`-> discord_http.Update<str>`).
 
 ### Manifest JSON
 
@@ -426,25 +460,31 @@ level.
 ### Generated items in the `{T}` namespace
 
 - `{T}.manifest() -> str` — the JSON array of application commands.
-- `{T}.view_of(state: S) -> discord_http.View` — calls the `@discord_http.render` method.
-- `{T}.validate(state: S) -> Vec<discord_http.Violation>` — `view_of(state).validate("")`.
-- `{T}.view_outcome(state: S) -> discord_http.ViewOutcome` — `view_of` catching `fails`.
-- `{T}.invoke_update(state: S, event: E) -> discord_http.UpdateOutcome<S>` — `update` catching `fails`.
-- `{T}.decode_event(code: str, input: discord_http.EventInput) -> Option<E>`.
-- `{T}.dispatch_command(interaction: discord_http.Interaction) -> discord_http.CommandResult<S>`.
-- `{T}.dispatch_autocomplete(interaction: discord_http.Interaction) -> discord_http.AutocompleteResult`.
-- `{T}.apply_update(update: discord_http.Update<S>, interaction, config, record, ephemeral)`.
-- `{T}.route(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`.
 - `{T}.is_background_command(interaction) -> bool`.
 - `{T}.background_ephemeral(interaction) -> bool`.
-- `{T}.sync(config: discord_http.Config, scope: discord_http.Scope) -> bool` — needs `http.Client`.
-- `{T}.run(config: discord_http.Config, port: u16) -> u8` — calls
-  `discord_http.run(config, {T}.manifest(), port)` (sync when the first argument is `sync`, else
-  serve).
-- `layer {T}.Background(move config: discord_http.Config): discord_http.BackgroundHandler` — needs
-  `{T}`, `discord_http.Session`, `discord_http.Store`, `discord_http.Rest`, `std.sys.Clock`, `std.Log`.
-- `layer {T}.App(move config: discord_http.Config): http.App` — needs `{T}`, `discord_http.Session`,
-  `discord_http.Store`, `discord_http.Rest`, `discord_http.Background`, `std.sys.Clock`, `std.Log`.
+- `{T}.dispatch_autocomplete(interaction: discord_http.Interaction) -> discord_http.AutocompleteResult`.
+- `{T}.dispatch_component(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`
+  — builds the `EventInput`, loads the record, matches `record.ui` to a UI type, decodes the state,
+  calls `discord_http.ui_update` and applies the returned `Update` with `discord_http.apply_ui_update`.
+- `{T}.dispatch_command(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`.
+- `{T}.dispatch_background(interaction: discord_http.Interaction, config: discord_http.Config) -> ()`.
+- `{T}.route(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`.
+- `{T}.sync(scope: discord_http.Scope) -> bool` — `discord_http.sync(config, {T}.manifest(), scope)`
+  with ambient `discord_http.Settings`; needs `http.Client` and `discord_http.Settings`.
+- `{T}.run(port: u16) -> u8` — calls
+  `discord_http.run(discord_http.config(), {T}.manifest(), port)` (sync when the first argument is
+  `sync`, else serve); needs `discord_http.Settings` plus the runtime services.
+- `layer {T}.Background: discord_http.BackgroundHandler` — needs
+  `{T}`, `discord_http.Session`, `discord_http.Store`, `discord_http.Rest`, `std.sys.Clock`, `std.Log`,
+  `discord_http.Settings`.
+- `layer {T}.App: http.App` — needs `{T}`, `discord_http.Session`,
+  `discord_http.Store`, `discord_http.Rest`, `discord_http.Background`, `std.sys.Clock`, `std.Log`,
+  `discord_http.Settings`.
+
+Both layers are parameterless and read the config from `discord_http.Settings`, so provide one
+(`discord_http.Settings = discord_http.Settings.Fixed(config)`, `.Env`, `.File(path)`, `.Toml(text)`
+or `.Json(text)`). Tests call `discord_http.ui_view(state)` / `discord_http.ui_view(state).validate(view_key)`
+directly instead of the old `{T}.view_of` / `{T}.validate` helpers.
 
 ### Autocomplete
 
@@ -478,7 +518,7 @@ runtime as slash commands.
    `{T}.Background` layer). The worker enters the interaction's `discord_http.Session`, dispatches
    the command, and:
    - `S` or `Update.Render { state }`: renders the view, validates it under the interaction id
-     as view key, saves the view record, and calls `discord_http.Rest.edit_original` with
+     as view key, saves the view record tagged with the UI type, and calls `discord_http.Rest.edit_original` with
      `{"flags":32768,"components":[...]}` (IS_COMPONENTS_V2 only; edit-original never carries
      EPHEMERAL).
    - `Update.Deactivate { state }`: same with all interactive components disabled and the
@@ -521,10 +561,101 @@ hex application public key; `PublicKey.from_hex` does the same for the key alone
 `discord_http.Config.from_env() -> Config needs { std.sys.Env } fails { discord_http.ConfigError }`
 reads `DISCORD_PUBLIC_KEY` (required, 64 hex characters), `DISCORD_APPLICATION_ID` (required,
 non-empty) and `DISCORD_BOT_TOKEN` (optional, default `""`). `DISCORD_GUILD_ID` is read by
-`discord_http.run` when syncing. `discord_http.ConfigError` is
-`{ Missing { name: str }, InvalidPublicKey { reason: str } }` with
+`discord_http.run` when syncing.
+
+`discord_http.ConfigError` is
+`{ Missing { name: str }, InvalidPublicKey { reason: str }, MalformedToml { reason: str },
+MalformedJson { reason: str }, InvalidField { name: str, reason: str } }` with
 `ConfigError.describe() -> str` (e.g. `DISCORD_PUBLIC_KEY is required`,
-`invalid DISCORD_PUBLIC_KEY: must be 64 hex characters`).
+`invalid DISCORD_PUBLIC_KEY: must be 64 hex characters`, `malformed TOML: line 1, column 15: ...`,
+`invalid view_ttl_ns: must be a non-negative integer`).
+
+`Config` from a file (TOML by default, JSON for `.json`):
+
+```blood
+pub fn Config.from_toml(text: str) -> Config fails { ConfigError }
+pub fn Config.from_json(text: str) -> Config fails { ConfigError }
+pub fn Config.from_file(path: str) -> Config needs { std.sys.Fs }
+    fails { ConfigError, std.sys.IoError, std.Malformed }
+```
+
+`Config.from_toml` and `Config.from_json` accept the same keys (TOML table / JSON object):
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `public_key` | string, 64 hex characters | required | Ed25519 application public key |
+| `application_id` | string | required, non-empty | application snowflake |
+| `bot_token` | string | `""` | bot token for bot-authenticated REST calls |
+| `endpoint_path` | string | `"/"` | HTTP path the interactions endpoint is mounted on |
+| `view_ttl_ns` | integer | `DEFAULT_TTL_NS` | idle TTL in nanoseconds (`0` = never expires) |
+| `strings` | table / object | `Strings {}` | optional `expired`, `failed`, `unknown_command`, `invalid_view` strings |
+
+Unknown keys are ignored. Wrong types or bad values are `ConfigError.InvalidField` (`name` is the
+field, or e.g. `expired` inside `strings`); a bad public key in a file is
+`InvalidField { name: "public_key", reason: "must be 64 hex characters" }`; malformed documents are
+`MalformedToml { reason: "line L, column C: msg" }` or `MalformedJson { reason: "..." }`;
+`Config.from_file` propagates `std.sys.IoError` (missing/unreadable file) and `std.Malformed`
+(non-UTF-8 bytes) from `std.sys.Fs.read_text`.
+
+```toml
+public_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+application_id = "123456789012345678"
+bot_token = "your-bot-token"
+endpoint_path = "/"
+view_ttl_ns = 3600000000000
+
+[strings]
+expired = "This interaction expired."
+failed = "Something went wrong."
+unknown_command = "Unknown command."
+invalid_view = "This view could not be rendered."
+```
+
+### `discord_http.Settings` and `discord_http.config()`
+
+The ambient config effect read by the generated `{T}.App` / `{T}.Background` layers, `{T}.sync`
+and `{T}.run`:
+
+```blood
+pub service Settings {
+    fn current() -> Config
+}
+
+pub fn config() -> Config needs { Settings }
+
+pub layer Settings.Fixed(move config: Config): Settings
+pub layer Settings.Env: Settings needs { std.sys.Env } fails { ConfigError }
+pub layer Settings.Toml(move text: str): Settings fails { ConfigError }
+pub layer Settings.Json(move text: str): Settings fails { ConfigError }
+pub layer Settings.File(move path: str): Settings needs { std.sys.Fs }
+    fails { ConfigError, std.sys.IoError, std.Malformed }
+```
+
+`Fixed` answers a clone of the config; `Env`, `Toml`, `Json` and `File` load and parse their config
+**once at provide time** (the layer's `let` step), so later `discord_http.config()` calls never
+re-read the environment or the file. The failing layers make the enclosing `provide` fail with
+those errors, so the caller either handles them (`try { provide { ... } { ... } } catch { ... }`) or
+propagates them.
+
+Provide exactly one Settings layer in the root `provide` block, for example:
+
+```blood
+provide {
+    discord_http.Defaults,
+    discord_http.Settings = discord_http.Settings.File("bot.toml"),
+    BotLive,
+    BotUi.App,
+    BotUi.Background,
+} {
+    BotUi.run(8080u16)
+}
+```
+
+`discord_http.Defaults` does **not** include a `Settings` layer. When using `Settings.Env` in a
+native bot that forks background workers, note that the default `std.sys.Env` (`std.sys.SystemEnv`)
+reaches the non-`shareable` `std.sys.EnvSys` extern service, which Blood refuses inside a worker
+fork; provide `std.sys.Env.Snapshot` (a shareable snapshot of the environment) or read the config
+before the `provide` and use `Settings.Fixed(config)`.
 
 ### `discord_http.Store` and `discord_http.ViewRecord`
 
@@ -543,8 +674,10 @@ value the JS glue preloaded for the request's view key (honoring the record's `e
 and `put`/`delete` queue host KV writes through `discord_http.HostCalls`. Other layers (for example a
 SQLite/Postgres/database-backed layer) can implement the same service.
 
-A `ViewRecord` persists: `view_key`, `state_json`, `rendered_json`, `memo_json`,
-`created_ns`, `updated_ns`, `expires_at_ns`, `message_id`, `channel_id`, `closed`.
+A `ViewRecord` persists: `view_key`, `ui` (the full type path of the UI state type that
+`state_json` decodes into, e.g. `my_bot.Counter`; empty for records written before the per-UI
+design), `state_json`, `rendered_json`, `memo_json`, `created_ns`, `updated_ns`, `expires_at_ns`,
+`message_id`, `channel_id`, `closed`.
 `DEFAULT_TTL_NS` is one hour; `expires_at_ns == 0` means no expiry. A missing or expired record
 answers ephemeral `config.strings.expired`.
 
@@ -714,7 +847,7 @@ close()
 Helpers in `discord/background.blood`: `background_decode(interaction_json)`,
 `background_view_payload(view, view_key)`, `background_text_payload(text, ephemeral)`,
 `background_edit_text`, `background_fail`, `background_unknown`, `background_render`,
-`background_deactivate`, `background_unavailable_response`.
+`background_deactivate`, `background_apply_update`, `background_unavailable_response`.
 
 ### `discord_http.Reply` and wire types
 
@@ -780,8 +913,9 @@ pub struct SyncOptions {
 ```
 
 - `discord_http.Defaults` is the bundle a normal native bot provides in its root `provide` block
-  alongside its live layer and the generated `App` / `Background` layers:
-  `provide { discord_http.Defaults, MyBotLive, MyBotUi.App(config.clone()), MyBotUi.Background(config) } { ... }`.
+  alongside its live layer, a `discord_http.Settings` layer and the generated `App` / `Background`
+  layers:
+  `provide { discord_http.Defaults, discord_http.Settings = discord_http.Settings.Fixed(config), MyBotLive, MyBotUi.App, MyBotUi.Background } { ... }`.
   Because it includes `http.Client.Host`, `std.sys.Host` and `std.tasks.PoolTasks` come with it (do
   not list them again; that is `ambiguous_provider`). Apps wanting a different logger, store,
   REST layer or client provide those explicitly instead of `Defaults`.
@@ -792,8 +926,9 @@ pub struct SyncOptions {
   `discord: listening on 127.0.0.1:{port}` and calls `serve(port)`, mapping `IoError` to
   `discord: server failed: {kind}` and `RouteConflict` to `discord: route conflict` (return 1).
   `run_args` is the testable form taking the argument list.
-- `{T}.run(config, port)` is the derive-generated wrapper around
-  `discord_http.run(config, {T}.manifest(), port)`.
+- `{T}.run(port)` is the derive-generated wrapper around
+  `discord_http.run(discord_http.config(), {T}.manifest(), port)` (it needs
+  `discord_http.Settings`).
 - `discord_http.serve(port)` serves `http.App` on `127.0.0.1:port` with 4 background workers,
   `drain_ms = 5000`, and **no automatic command sync**.
 - `discord_http.serve_with(port, options)` adds explicit `addr` (`http.LOOPBACK` or
@@ -825,7 +960,8 @@ pub fn sync(config: Config, manifest_json: str, scope: Scope) -> bool needs { ht
   (`DiscordBot (https://github.com/kyza/blood-discord-http, 0.1.0)`), `Content-Type:
   application/json`.
 - Returns `true` on 2xx, `false` on a transport error, invalid header, or non-2xx.
-- `{T}.sync(config, scope)` wraps `discord_http.sync(config, {T}.manifest(), scope)`.
+- `{T}.sync(scope)` wraps `discord_http.sync(discord_http.config(), {T}.manifest(), scope)` (it
+  needs `discord_http.Settings`).
 - Guild registration is instant; global commands propagate via Discord's read-repair and can
   take time to appear. Discord also rate-limits command registration (200 creates/day/guild
   per its docs), so register a guild while iterating.
@@ -890,7 +1026,7 @@ harness. Full details are in
   the App answers type 5 immediately. The Worker schedules `ctx.waitUntil(task)`: the task calls
   the second wasm export `handle_background(interaction_json, out)`, then awaits the queued KV
   writes and the `PATCH .../messages/@original` fetch.
-- **Wasm build size (this example):** 1,075,331 bytes raw / 351,757 bytes `gzip -9`.
+- **Wasm build size (this example):** 1,082,808 bytes raw / 350,933 bytes `gzip -9`.
 
 ### KV setup, deploy and endpoint
 
@@ -1019,8 +1155,8 @@ event variant field of the same name, so a submit fills `RenameSubmit { title }`
 
 `discord_http.View.validate(view, view_key)` and `discord_http.Modal.validate(modal, view_key)` are the
 single implementation of Discord's limits, used by the runtime before every send and by
-`{T}.validate(state)` in tests. Violations are never sent: the runtime logs them and answers
-ephemeral `config.strings.invalid_view`.
+`discord_http.ui_view(state).validate(view_key)` in tests. Violations are never sent: the runtime
+logs them and answers ephemeral `config.strings.invalid_view`.
 
 Constants in `discord/limits.blood`:
 
@@ -1047,9 +1183,9 @@ Constants in `discord/limits.blood`:
 `OverflowMenuTooWide`, `CollapsibleTooManyItems`, `RawInvalid`; `Violation.describe()`
 renders a human-readable message.
 
-Note that `{T}.validate(state)` passes an empty view key (`view_of(state).validate("")`), so it
-checks everything except the `custom_id` length as rendered with a real interaction id; the
-runtime validates again with the actual view key before sending.
+Note that `discord_http.ui_view(state).validate("")` passes an empty view key, so it checks
+everything except the `custom_id` length as rendered with a real interaction id; the runtime
+validates again with the actual view key before sending.
 
 ## Testing with the testkit
 
@@ -1108,6 +1244,7 @@ test "slash /counter renders the initial counter view" {
     provide {
         std.Log.Null,
         std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord_http.Settings = discord_http.Settings.Fixed(cfg),
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
         discord_http.Rest.Http,
@@ -1115,7 +1252,7 @@ test "slash /counter renders the initial counter view" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
         CounterLive,
-        CounterUi.App(cfg),
+        CounterUi.App,
     } {
         let body: str = discord_http.slash_body(
             "1001",
@@ -1143,11 +1280,16 @@ Test notes:
 - For background commands: `http.ClientStubCtrl.on_patch(path, status, body)` registers the
   edit-original response, `http.call` returns `{"type":5}`, then take the queued job with
   `discord_http.Background.take()?`, call `discord_http.BackgroundHandler.run(job)` (provided by
-  `CounterUi.Background(config)`), and inspect `http.ClientStubCtrl.requests()` (method, URL,
+  `CounterUi.Background`), and inspect `http.ClientStubCtrl.requests()` (method, URL,
   `.Json { data }` body). The edit URL is
   `https://discord.com/api/v10/webhooks/{application_id}/{token}/messages/@original`.
-- `{T}.validate(state)` checks a state's rendered view against the limits without sending
-  anything.
+- `discord_http.ui_view(state).validate("")` checks a state's rendered view against the limits
+  without sending anything; `discord_http.Settings = discord_http.Settings.Fixed(config)` supplies
+  the config to the parameterless `{T}.App` / `{T}.Background` layers.
+- `discord_http.component_event_input(interaction)` / `discord_http.modal_event_input(interaction)`
+  build the `EventInput` and `discord_http.load_input_record(input)` loads the record for its view
+  key; the stored `ViewRecord.ui` is the full type path of the UI state type (e.g.
+  `counter_bot.CounterState`).
 - `discord_http.Config.from_hex` / `discord_http.PublicKey.verify` can be tested directly; the library's
   own tests in `discord/*_tests.blood` cover signature verification, manifest generation,
   every effect, expiry, custom strings and limits.
@@ -1155,44 +1297,50 @@ Test notes:
 ## The example bot
 
 `examples/counter` is a complete native bot package (`counter_bot`) demonstrating every
-feature:
+feature with four independent UI types:
 
 | File | Purpose |
 |---|---|
 | `examples/counter/package.blood` | Package `counter_bot`, entry `counter_bot.main`, deps `discord_http` (path `../../discord`) and `http` |
-| `examples/counter/main.blood` | `CounterState`, `CounterEvent`, the `CounterUi` service and `CounterLive` layer, and `main()` |
+| `examples/counter/main.blood` | `CounterState`/`CounterEvent`, `PollState`/`PollEvent`, `WeatherState`/`WeatherEvent`, `SlowState`/`SlowEvent` (each with `impl discord_http.Ui`), the `CounterUi` service, `CounterLive` layer, and `main()` |
 | `examples/counter/counter_tests.blood` | End-to-end tests through `http.call` with the testkit and stubs |
 
-Commands:
+Commands and their UI types:
 
-| Command | Behavior |
-|---|---|
-| `/counter start:n` | Renders a Components V2 view with `Count: n` and `+1`, `-1`, `Reset`, `Rename` buttons. The title starts as `Counter`. |
-| `/poll question` | Renders the question with `Yes` / `No` buttons and the vote counts `Yes: N \| No: M`; each vote increments its count. |
-| `Rename` button | `Update.OpenModal` type 9 modal `Rename counter` with one `Title` text input. Submitting it updates the counter's title and keeps the count (type 7). |
-| `/weather city` | `@discord_http.option.Option(description: "City", autocomplete: "city")`; `@discord_http.autocomplete fn city(query)` filters a small city list case-insensitively (`ascii_lower_str` + substring). Shows `City: <city>`. |
-| `/slow url` | `@discord_http.command(..., background: true)`; answers type 5, sleeps 1000 ms with `std.tasks.sleep` in the background worker, and edits the original message to show `URL: <url>`. Declares `fails { std.tasks.Cancelled }`. |
+| Command | UI type | Behavior |
+|---|---|---|
+| `/counter start:n` | `CounterState` | Renders `**Counter**`, `Count: n (step 1)`, `+1`, `-1`, `Reset`, `Rename` buttons and a `Step` select (1/5/10). `+1`/`-1` add/subtract the step; `Rename` opens a modal that sets the title. |
+| `/poll question` | `PollState` | Renders `**question**`, `Yes: N \| No: M` and `Yes` / `No` buttons; each vote increments its count. |
+| `/weather city` | `WeatherState` | `@discord_http.option.Option(description: "City", autocomplete: "city")`; `@discord_http.autocomplete fn city(query)` filters a small city list case-insensitively (`ascii_lower_str` + substring). Shows `City: <city>` and a `Details` button that toggles extra text. |
+| `/slow url` | `SlowState` | `@discord_http.command(..., background: true)`; answers type 5, sleeps 1000 ms with `std.tasks.sleep` in the background worker, and edits the original message to show `URL: <url>` and `Status: not fetched`; a `Toggle` button flips the status. Declares `fails { std.tasks.Cancelled }`. |
 
-All screens use one `CounterState` enum (`Counter { title, count }`, `Poll { question, yes,
-no }`, `Weather { city }`, `Slow { url }`) deriving `std.Json`, with a `CounterEvent` enum
-deriving `discord_http.Event`.
+Each UI type has its own state struct, its own event enum deriving `discord_http.Event`, and its own
+`impl discord_http.Ui`. Commands return those UI types (`-> CounterState`, `-> PollState`,
+`-> WeatherState`, `-> SlowState`), and each view record's `ui` field names the type that owns the
+message (`counter_bot.CounterState`, `counter_bot.PollState`,
+`counter_bot.WeatherState`, `counter_bot.SlowState`).
 
 ### Running the example
 
-Environment variables:
+Environment variables (`Config.from_env`):
 
 | Variable | Required | Meaning |
 |---|---|---|
 | `DISCORD_PUBLIC_KEY` | yes | Application Public Key from the Discord Developer Portal, 64 hex characters (Ed25519) |
 | `DISCORD_APPLICATION_ID` | yes | Application ID (snowflake) |
-| `DISCORD_BOT_TOKEN` | yes | Bot token, used by `sync` (`Authorization: Bot ...`) |
+| `DISCORD_BOT_TOKEN` | for `sync` | Bot token, used by `sync` (`Authorization: Bot *** |`
 | `DISCORD_GUILD_ID` | no | When set and non-empty, `sync` registers guild commands (instant) instead of global commands |
 | `PORT` | no | Port for `discord_http.serve`, default `8080` (parsed as `u16`, 0..65535) |
 
-`std.os.args()` arguments:
+`std.os.args()` arguments (handled by `CounterUi.run(port)` -> `discord_http.run`):
 
-- `sync` (first argument): registers commands with `CounterUi.sync(config, scope)` and exits.
-- no argument: runs `discord_http.serve(port)` with the full provide stack.
+- `sync` (first argument): registers commands with `discord_http.sync(config, CounterUi.manifest(), scope)`
+  and exits (`counter_bot: commands synced`).
+- no argument: serves the interactions endpoint with `discord_http.serve(port)`.
+
+`main()` reads the config with `Config.from_env()` and provides
+`discord_http.Settings = discord_http.Settings.Fixed(config)` alongside `discord_http.Defaults`,
+`CounterLive`, `CounterUi.App` and `CounterUi.Background`.
 
 Steps:
 
@@ -1266,7 +1414,7 @@ cd examples/counter_workers && node workers/test.mjs
 `blood check` and `blood test` cover every workspace member (`discord` and `examples/*`).
 `blood test -k counter` runs only the example's tests. The workspace root is `workspace.blood`;
 the root `package.lock` pins the Blood `http` dependency and its transitive `schedule`, `tls`
-and `tls.io` packages.
+and `tls.io` packages, plus the library's `toml` dependency.
 
 ## Library layout
 
@@ -1275,20 +1423,22 @@ and `tls.io` packages.
 | `discord/verify.blood` | `PublicKey`, Ed25519 verification of `timestamp ++ body`, PING check |
 | `discord/models.blood` | `Interaction`, data structs, users/channels/roles/attachments, interactions type codes |
 | `discord/context.blood` | `Context`, `Session` service, `Session.Live`, `Session.Jobs`, `discord_http.context()` |
-| `discord/event.blood` | `Event` trait and `@derive(discord_http.Event)` deriver |
+| `discord/ui.blood` | `Ui` trait and the `ui_view` / `ui_update` generic helpers |
+| `discord/event.blood` | `Event` trait (`code`, `decode`) and `@derive(discord_http.Event)` deriver (including event field decoding) |
 | `discord/view.blood` | Components V2 builder, `View`, serialization, validation |
 | `discord/modal.blood` | `Modal` builder and modal-capable inputs |
 | `discord/reply.blood` | Wire reply types, flags and `Reply` helpers |
 | `discord/multipart.blood` | `FileUpload`, RFC 7578 multipart/form-data boundary and body encoder |
 | `discord/update.blood` | `Update<S>` effects |
-| `discord/config.blood` | `Config`, `Strings`, `Config.from_hex`, `Config.from_env`, `ConfigError`, `RawEvent` |
+| `discord/config.blood` | `Config`, `Strings`, `Config.from_hex`, `Config.from_env`, `Config.from_toml`, `Config.from_json`, `Config.from_file`, `ConfigError`, `RawEvent` |
+| `discord/settings.blood` | `Settings` service, `discord_http.config()`, `Settings.Fixed`, `Settings.Env`, `Settings.Toml`, `Settings.Json`, `Settings.File` |
 | `discord/limits.blood` | Discord limit constants and `Violation` |
 | `discord/record.blood` | `ViewRecord`, `DEFAULT_TTL_NS`, record JSON helpers |
 | `discord/store.blood` | `Store` service, `Store.Memory`, `Store.Host` (preloaded KV + host writes), record load/save/delete helpers |
 | `discord/host.blood` | `HostCalls` synchronous host seam (`now_ns`, `store_put`, `store_delete`, `rest_request`, `rest_request_auth`, `rest_request_files`, `background_submit`), `HostClock` (`std.sys.Clock` over `HostCalls`) |
 | `discord/rest.blood` | `Rest` service, `Rest.Http`, `Rest.Host`, Discord webhook/channel URLs, multipart and bot-token message helpers |
 | `discord/background.blood` | `Background` queue, `Background.Memory`, `BackgroundJob`, `BackgroundHandler`, background helpers |
-| `discord/runtime.blood` | Request preamble, dispatch glue, view/effect application, diff and responses |
+| `discord/runtime.blood` | Request preamble, `EventInput` and event input builders, view/effect application (`apply_ui_update`), diff and responses |
 | `discord/commands.blood` | `@derive(discord_http.Commands)` deriver and manifest generation |
 | `discord/sync.blood` | `Scope` and `discord_http.sync` bulk overwrite |
 | `discord/serve.blood` | `Defaults` bundle, `serve`, `serve_with`, `run`, `run_args`, `ServeOptions`, `SyncOptions`, background worker loop |

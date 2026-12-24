@@ -1,0 +1,44 @@
+/// Ambient bot configuration: the `Settings` service read by generated `App` / `Background`
+/// layers, `{T}.sync` and `{T}.run`.
+namespace discord_http
+
+/// The ambient bot configuration. Implemented by the `Settings.*` layers; read it with
+/// [[discord_http.config]].
+pub service Settings {
+    fn current() -> Config
+}
+
+/// The ambient bot configuration.
+pub fn config() -> Config needs { Settings } {
+    Settings.current()
+}
+
+/// One fixed Config: `current()` returns a clone.
+pub layer Settings.Fixed(move config: Config): Settings {
+    fn current() -> Config { config.clone() }
+}
+
+/// Reads the environment once when provided (see [[Config.from_env]]).
+pub layer Settings.Env: Settings needs { std.sys.Env } fails { ConfigError } {
+    let loaded: Config = Config.from_env()?
+    fn current() -> Config { loaded.clone() }
+}
+
+/// Parses one TOML document once when provided (see [[Config.from_toml]]).
+pub layer Settings.Toml(move text: str): Settings fails { ConfigError } {
+    let loaded: Config = Config.from_toml(text)?
+    fn current() -> Config { loaded.clone() }
+}
+
+/// Parses one JSON document once when provided (see [[Config.from_json]]).
+pub layer Settings.Json(move text: str): Settings fails { ConfigError } {
+    let loaded: Config = Config.from_json(text)?
+    fn current() -> Config { loaded.clone() }
+}
+
+/// Reads one config file once when provided (TOML by default, JSON when `path` ends with
+/// `.json`; see [[Config.from_file]]).
+pub layer Settings.File(move path: str): Settings needs { std.sys.Fs } fails { ConfigError, std.sys.IoError, std.Malformed } {
+    let loaded: Config = Config.from_file(path)?
+    fn current() -> Config { loaded.clone() }
+}

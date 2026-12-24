@@ -1,7 +1,7 @@
 /// Tests for the modal builder, its modal-only components, validation and callback data JSON.
 namespace discord_http
 
-@derive(Copy)
+@derive(Copy, discord_http.Event)
 priv enum ModalEvent {
     Submit,
     Pick,
@@ -14,24 +14,6 @@ priv enum ModalEvent {
     Color,
     User,
     Input,
-}
-
-impl Event for ModalEvent {
-    fn code(a: Self) -> str {
-        match a {
-            .Submit => "Submit",
-            .Pick => "Pick",
-            .Explain => "Explain",
-            .Feedback => "Feedback",
-            .Files => "Files",
-            .Class => "Class",
-            .Days => "Days",
-            .Like => "Like",
-            .Color => "Color",
-            .User => "User",
-            .Input => "Input",
-        }
-    }
 }
 
 priv fn modal_labels(n: u64, title: str) -> Modal {

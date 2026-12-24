@@ -86,3 +86,285 @@ test "Config.from_env requires a non-empty DISCORD_APPLICATION_ID" {
         assert empty == ConfigError.Missing { name: "DISCORD_APPLICATION_ID" }
     }
 }
+
+// ── Config files ──────────────────────────────────────────────────────────────────────────────
+
+/// A full TOML config document.
+priv fn config_test_toml() -> str {
+    "public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\napplication_id = \"222\"\nbot_token = \"bot-token\"\nendpoint_path = \"/interactions\"\nview_ttl_ns = 5000\n\n[strings]\nexpired = \"custom expired\"\nfailed = \"custom failed\"\nunknown_command = \"custom unknown\"\ninvalid_view = \"custom invalid\"\n"
+}
+
+/// The same config as a JSON object document.
+priv fn config_test_json() -> str {
+    r#"{"public_key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","application_id":"222","bot_token":"bot-token","endpoint_path":"/interactions","view_ttl_ns":5000,"strings":{"expired":"custom expired","failed":"custom failed","unknown_command":"custom unknown","invalid_view":"custom invalid"}}"#
+}
+
+test "Config.from_toml reads every field and the strings table" {
+    let config: Config = Config.from_toml(config_test_toml())?
+    assert config.public_key == PublicKey.from_hex(CONFIG_TEST_PUBLIC_KEY)?
+    assert config.application_id == "222"
+    assert config.bot_token == "bot-token"
+    assert config.endpoint_path == "/interactions"
+    assert config.view_ttl_ns == 5000u64
+    assert config.strings.expired == "custom expired"
+    assert config.strings.failed == "custom failed"
+    assert config.strings.unknown_command == "custom unknown"
+    assert config.strings.invalid_view == "custom invalid"
+}
+
+test "Config.from_toml fills defaults, ignores unknown keys and keeps partial strings" {
+    let doc: str = r#"
+public_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+application_id = "333"
+unknown_key = "ignored"
+
+[strings]
+expired = "gone"
+"#
+    let config: Config = Config.from_toml(doc)?
+    assert config.application_id == "333"
+    assert config.bot_token == ""
+    assert config.endpoint_path == "/"
+    assert config.view_ttl_ns == DEFAULT_TTL_NS
+    assert config.strings.expired == "gone"
+    assert config.strings.failed == "Something went wrong."
+    assert config.strings.unknown_command == "Unknown command."
+    assert config.strings.invalid_view == "This view could not be rendered."
+}
+
+test "Config.from_toml reports missing, malformed and invalid fields" {
+    let missing_key: ConfigError = try {
+        let _ = Config.from_toml("application_id = \"222\"")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert missing_key == ConfigError.Missing { name: "public_key" }
+    assert missing_key.describe() == "public_key is required"
+
+    let missing_app: ConfigError = try {
+        let _ = Config.from_toml("public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert missing_app == ConfigError.Missing { name: "application_id" }
+
+    let empty_app: ConfigError = try {
+        let _ = Config.from_toml("public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\napplication_id = \"\"")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert empty_app == ConfigError.Missing { name: "application_id" }
+
+    let bad_key: ConfigError = try {
+        let _ = Config.from_toml("public_key = \"not-hex\"\napplication_id = \"222\"")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_key == ConfigError.InvalidField { name: "public_key", reason: "must be 64 hex characters" }
+    assert bad_key.describe() == "invalid public_key: must be 64 hex characters"
+
+    let bad_type: ConfigError = try {
+        let _ = Config.from_toml("public_key = 5\napplication_id = \"222\"")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_type == ConfigError.InvalidField { name: "public_key", reason: "must be a string" }
+
+    let bad_ttl: ConfigError = try {
+        let _ = Config.from_toml("public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\napplication_id = \"222\"\nview_ttl_ns = -1")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_ttl == ConfigError.InvalidField { name: "view_ttl_ns", reason: "must be a non-negative integer" }
+
+    let bad_ttl_type: ConfigError = try {
+        let _ = Config.from_toml("public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\napplication_id = \"222\"\nview_ttl_ns = \"x\"")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_ttl_type == ConfigError.InvalidField { name: "view_ttl_ns", reason: "must be an integer" }
+
+    let bad_strings: ConfigError = try {
+        let _ = Config.from_toml("public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\napplication_id = \"222\"\nstrings = \"x\"")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_strings == ConfigError.InvalidField { name: "strings", reason: "must be a table" }
+
+    let bad_string: ConfigError = try {
+        let _ = Config.from_toml("public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\napplication_id = \"222\"\n[strings]\nexpired = 3")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_string == ConfigError.InvalidField { name: "expired", reason: "must be a string" }
+
+    let malformed: ConfigError = try {
+        let _ = Config.from_toml("public_key = [")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    match malformed {
+        .MalformedToml { reason } => {
+            assert reason.starts_with("line ")
+            assert malformed.describe().starts_with("malformed TOML: line ")
+        }
+        _ => assert false,
+    }
+}
+
+test "Config.from_json reads every field and fills defaults" {
+    let config: Config = Config.from_json(config_test_json())?
+    assert config.public_key == PublicKey.from_hex(CONFIG_TEST_PUBLIC_KEY)?
+    assert config.application_id == "222"
+    assert config.bot_token == "bot-token"
+    assert config.endpoint_path == "/interactions"
+    assert config.view_ttl_ns == 5000u64
+    assert config.strings.expired == "custom expired"
+    assert config.strings.failed == "custom failed"
+    assert config.strings.unknown_command == "custom unknown"
+    assert config.strings.invalid_view == "custom invalid"
+
+    let minimal: str = r#"{"public_key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","application_id":"444","unknown":true}"#
+    let defaults: Config = Config.from_json(minimal)?
+    assert defaults.application_id == "444"
+    assert defaults.bot_token == ""
+    assert defaults.endpoint_path == "/"
+    assert defaults.view_ttl_ns == DEFAULT_TTL_NS
+    assert defaults.strings.expired == "This interaction expired."
+}
+
+test "Config.from_json reports malformed documents and invalid fields" {
+    let malformed: ConfigError = try {
+        let _ = Config.from_json("{\"public_key\":")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    match malformed {
+        .MalformedJson { reason } => {
+            assert reason.starts_with("at byte ")
+            assert malformed.describe().starts_with("malformed JSON: at byte ")
+        }
+        _ => assert false,
+    }
+
+    let not_object: ConfigError = try {
+        let _ = Config.from_json("[1,2]")?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert not_object == ConfigError.MalformedJson { reason: "the config must be a JSON object" }
+
+    let bad_type: ConfigError = try {
+        let _ = Config.from_json(r#"{"public_key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","application_id":222}"#)?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_type == ConfigError.InvalidField { name: "application_id", reason: "must be a string" }
+
+    let bad_ttl: ConfigError = try {
+        let _ = Config.from_json(r#"{"public_key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","application_id":"222","view_ttl_ns":1.5}"#)?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_ttl == ConfigError.InvalidField { name: "view_ttl_ns", reason: "must be an integer" }
+
+    let bad_strings: ConfigError = try {
+        let _ = Config.from_json(r#"{"public_key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","application_id":"222","strings":[]}"#)?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert bad_strings == ConfigError.InvalidField { name: "strings", reason: "must be an object" }
+
+    let missing: ConfigError = try {
+        let _ = Config.from_json(r#"{"application_id":"222"}"#)?
+        ConfigError.InvalidPublicKey { reason: "" }
+    } catch {
+        e => e,
+    }
+    assert missing == ConfigError.Missing { name: "public_key" }
+}
+
+test "Config.from_file reads TOML by default, JSON for .json and propagates IO errors" {
+    provide { std.sys.MemFs } {
+        try { std.sys.Fs.write("/bot.toml", std.bytes.of_str(config_test_toml()))? } catch { _ => assert false }
+        try { std.sys.Fs.write("/bot.conf", std.bytes.of_str(config_test_toml()))? } catch { _ => assert false }
+        try { std.sys.Fs.write("/bot.json", std.bytes.of_str(config_test_json()))? } catch { _ => assert false }
+        let toml_cfg: Config = Config.from_file("/bot.toml")?
+        assert toml_cfg.application_id == "222"
+        assert toml_cfg.endpoint_path == "/interactions"
+        let conf_cfg: Config = Config.from_file("/bot.conf")?
+        assert conf_cfg.application_id == "222"
+        let json_cfg: Config = Config.from_file("/bot.json")?
+        assert json_cfg.application_id == "222"
+        assert json_cfg.strings.unknown_command == "custom unknown"
+
+        let missing: bool = try {
+            let _ = Config.from_file("/missing.toml")?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            ConfigError.Missing { .. }
+            | ConfigError.InvalidPublicKey { .. }
+            | ConfigError.MalformedToml { .. }
+            | ConfigError.MalformedJson { .. }
+            | ConfigError.InvalidField { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        assert missing
+
+        try { std.sys.Fs.write("/bad.toml", std.bytes.of_str("public_key = ["))? } catch { _ => assert false }
+        let bad: bool = try {
+            let _ = Config.from_file("/bad.toml")?
+            false
+        } catch {
+            ConfigError.MalformedToml { .. } => true,
+            ConfigError.Missing { .. }
+            | ConfigError.InvalidPublicKey { .. }
+            | ConfigError.MalformedJson { .. }
+            | ConfigError.InvalidField { .. } => false,
+            std.sys.IoError { .. } | std.Malformed { .. } => false,
+        }
+        assert bad
+    }
+}
+
+test "a Config written as a TOML file round-trips through Config.from_file" {
+    provide { std.sys.MemFs } {
+        let original: Config = Config.from_toml(config_test_toml())?
+        let written: str = "public_key = \"${std.enc.hex_str(original.public_key.key)}\"\napplication_id = \"${original.application_id}\"\nbot_token = \"${original.bot_token}\"\nendpoint_path = \"${original.endpoint_path}\"\nview_ttl_ns = ${original.view_ttl_ns}\n\n[strings]\nexpired = \"${original.strings.expired}\"\nfailed = \"${original.strings.failed}\"\nunknown_command = \"${original.strings.unknown_command}\"\ninvalid_view = \"${original.strings.invalid_view}\"\n"
+        try { std.sys.Fs.write("/round.toml", std.bytes.of_str(written))? } catch { _ => assert false }
+        let parsed: Config = Config.from_file("/round.toml")?
+        assert parsed.public_key == original.public_key
+        assert parsed.application_id == original.application_id
+        assert parsed.bot_token == original.bot_token
+        assert parsed.endpoint_path == original.endpoint_path
+        assert parsed.view_ttl_ns == original.view_ttl_ns
+        assert parsed.strings.expired == original.strings.expired
+        assert parsed.strings.failed == original.strings.failed
+        assert parsed.strings.unknown_command == original.strings.unknown_command
+        assert parsed.strings.invalid_view == original.strings.invalid_view
+    }
+}
+
+test "ConfigError.describe covers every variant" {
+    assert ConfigError.Missing { name: "x" }.describe() == "x is required"
+    assert ConfigError.InvalidPublicKey { reason: "r" }.describe() == "invalid DISCORD_PUBLIC_KEY: r"
+    assert ConfigError.MalformedToml { reason: "r" }.describe() == "malformed TOML: r"
+    assert ConfigError.MalformedJson { reason: "r" }.describe() == "malformed JSON: r"
+    assert ConfigError.InvalidField { name: "n", reason: "r" }.describe() == "invalid n: r"
+}
