@@ -1,0 +1,204 @@
+/// Interaction response wire types and the typed `Reply` payload.
+namespace discord
+
+/// Message flag: only the invoking user can see the response.
+pub const FLAG_EPHEMERAL: u64 = 64u64
+/// Message flag: the message uses Components V2.
+pub const FLAG_IS_COMPONENTS_V2: u64 = 32768u64
+
+/// The `type` of an interaction response (`Interaction Callback Type`).
+@derive(Copy, Eq, Show)
+pub enum InteractionResponseType {
+    Pong,
+    ChannelMessageWithSource,
+    DeferredChannelMessageWithSource,
+    DeferredUpdateMessage,
+    UpdateMessage,
+    AutocompleteResult,
+    Modal,
+}
+
+/// The wire code Discord expects in `type`.
+pub fn InteractionResponseType.code(kind: InteractionResponseType) -> u64 {
+    match kind {
+        .Pong => 1u64,
+        .ChannelMessageWithSource => 4u64,
+        .DeferredChannelMessageWithSource => 5u64,
+        .DeferredUpdateMessage => 6u64,
+        .UpdateMessage => 7u64,
+        .AutocompleteResult => 8u64,
+        .Modal => 9u64,
+    }
+}
+
+/// The response type for a wire code, or `None` for an unknown code.
+pub fn InteractionResponseType.from_code(code: u64) -> Option<InteractionResponseType> {
+    match code {
+        1u64 => .Some(.Pong),
+        4u64 => .Some(.ChannelMessageWithSource),
+        5u64 => .Some(.DeferredChannelMessageWithSource),
+        6u64 => .Some(.DeferredUpdateMessage),
+        7u64 => .Some(.UpdateMessage),
+        8u64 => .Some(.AutocompleteResult),
+        9u64 => .Some(.Modal),
+        _ => .None,
+    }
+}
+
+/// The message fields of a type 4 or type 7 response.
+pub struct MessageData {
+    pub content: Option<str> = .None
+    pub flags: u64 = 0
+    pub components: Vec<std.json.Value> = []
+    pub embeds: Vec<std.json.Value> = []
+}
+
+/// The `choices` field of a type 8 response.
+pub struct AutocompleteData {
+    pub choices: Vec<Choice> = []
+}
+
+/// The modal fields of a type 9 response.
+pub struct ModalData {
+    pub custom_id: str = ""
+    pub title: str = ""
+    pub components: Vec<std.json.Value> = []
+}
+
+/// The optional `data` payload of an interaction response.
+pub enum ReplyData {
+    Message(MessageData),
+    Autocomplete(AutocompleteData),
+    Modal(ModalData),
+}
+
+/// An interaction response: `{type}` or `{type, data}`.
+pub struct Reply {
+    pub kind: InteractionResponseType = .Pong
+    pub data: Option<ReplyData> = .None
+}
+
+/// Acknowledges a PING with PONG (`{"type":1}`).
+pub fn Reply.pong() -> Reply {
+    Reply { kind: .Pong }
+}
+
+/// Responds with a text message (`{"type":4,"data":{"content":"..."}}`).
+pub fn Reply.text(content: str) -> Reply {
+    Reply {
+        kind: .ChannelMessageWithSource,
+        data: .Some(.Message(MessageData { content: .Some(content.clone()) })),
+    }
+}
+
+/// Responds with an ephemeral text message (flag `EPHEMERAL`).
+pub fn Reply.ephemeral(content: str) -> Reply {
+    Reply {
+        kind: .ChannelMessageWithSource,
+        data: .Some(.Message(MessageData { content: .Some(content.clone()), flags: FLAG_EPHEMERAL })),
+    }
+}
+
+/// Acknowledges an interaction and edits the response later (`type 5`). `ephemeral` sets
+/// `EPHEMERAL`, the only flag valid on a deferred message.
+pub fn Reply.defer_message(ephemeral: bool) -> Reply {
+    if ephemeral {
+        Reply {
+            kind: .DeferredChannelMessageWithSource,
+            data: .Some(.Message(MessageData { flags: FLAG_EPHEMERAL })),
+        }
+    } else {
+        Reply { kind: .DeferredChannelMessageWithSource }
+    }
+}
+
+/// Acknowledges a component/modal interaction and edits the original message later (`type 6`).
+pub fn Reply.defer_update() -> Reply {
+    Reply { kind: .DeferredUpdateMessage }
+}
+
+/// Replaces the message the component was attached to (`type 7`).
+pub fn Reply.update_text(content: str) -> Reply {
+    Reply {
+        kind: .UpdateMessage,
+        data: .Some(.Message(MessageData { content: .Some(content.clone()) })),
+    }
+}
+
+/// Answers an autocomplete interaction with suggestions (`type 8`).
+pub fn Reply.autocomplete(choices: Vec<Choice>) -> Reply {
+    Reply {
+        kind: .AutocompleteResult,
+        data: .Some(.Autocomplete(AutocompleteData { choices: choices.clone() })),
+    }
+}
+
+/// Shows a modal (`type 9`).
+pub fn Reply.modal(custom_id: str, title: str, components: Vec<std.json.Value> = []) -> Reply {
+    Reply {
+        kind: .Modal,
+        data: .Some(.Modal(ModalData { custom_id: custom_id.clone(), title: title.clone(), components: components.clone() })),
+    }
+}
+
+/// The `data` object text for a message reply, omitting empty/default fields so an update
+/// without components never clears the message's components.
+pub fn MessageData.to_json(m: MessageData) -> str {
+    let out: str = "{"
+    let comma: bool = false
+    if m.content is .Some(text) {
+        out.push("\"content\":${std.json.encode<str>(text)}")
+        comma = true
+    }
+    if m.flags != 0u64 {
+        if comma { out.push(",") }
+        out.push("\"flags\":${m.flags}")
+        comma = true
+    }
+    if m.components.len() != 0u64 {
+        if comma { out.push(",") }
+        out.push("\"components\":${std.json.encode<Vec<std.json.Value>>(m.components)}")
+        comma = true
+    }
+    if m.embeds.len() != 0u64 {
+        if comma { out.push(",") }
+        out.push("\"embeds\":${std.json.encode<Vec<std.json.Value>>(m.embeds)}")
+    }
+    out.push("}")
+    out
+}
+
+/// The `data` object text for an autocomplete reply.
+pub fn AutocompleteData.to_json(a: AutocompleteData) -> str {
+    "{\"choices\":${std.json.encode<Vec<Choice>>(a.choices)}}"
+}
+
+/// The `data` object text for a modal reply.
+pub fn ModalData.to_json(m: ModalData) -> str {
+    "{\"custom_id\":${std.json.encode<str>(m.custom_id)},\"title\":${std.json.encode<str>(m.title)},\"components\":${std.json.encode<Vec<std.json.Value>>(m.components)}}"
+}
+
+/// The interaction response JSON: exactly `{"type":N}` or `{"type":N,"data":{...}}`.
+pub fn Reply.to_json(r: Reply) -> str {
+    let type_code: u64 = r.kind.code()
+    if r.data is .Some(data) {
+        let data_json: str = match data {
+            .Message(m) => m.to_json(),
+            .Autocomplete(a) => a.to_json(),
+            .Modal(m) => m.to_json(),
+        }
+        "{\"type\":${type_code},\"data\":${data_json}}"
+    } else {
+        "{\"type\":${type_code}}"
+    }
+}
+
+/// Wraps a reply in the `200 application/json` HTTP response Discord expects.
+pub fn Reply.to_response(r: Reply) -> http.Response {
+    http.Response {
+        status: 200u16,
+        content_type: "application/json",
+        headers: "",
+        body: http.Body.Text(r.to_json()),
+    }
+}

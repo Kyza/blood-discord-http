@@ -1,0 +1,53 @@
+/// Ambient, request-scoped interaction context.
+namespace discord
+
+/// The current interaction flattened for handlers.
+pub struct Context {
+    pub interaction_id: str = ""
+    pub application_id: str = ""
+    pub kind: InteractionType = .Ping
+    pub token: str = ""
+    pub user_id: str = ""
+    pub username: str = ""
+    pub guild_id: Option<str> = .None
+    pub channel_id: Option<str> = .None
+    pub message_id: Option<str> = .None
+    pub locale: Option<str> = .None
+    pub guild_locale: Option<str> = .None
+    pub app_permissions: str = ""
+    pub interaction: Interaction = Interaction {}
+}
+
+/// Builds a Context from a decoded Interaction.
+pub fn Context.from_interaction(i: Interaction) -> Context {
+    Context {
+        interaction_id: i.id.clone(),
+        application_id: i.application_id.clone(),
+        kind: i.kind(),
+        token: i.token.clone(),
+        user_id: i.user_id(),
+        username: i.username(),
+        guild_id: i.guild_id.clone(),
+        channel_id: i.channel_id.clone(),
+        message_id: i.message_id(),
+        locale: i.locale.clone(),
+        guild_locale: i.guild_locale.clone(),
+        app_permissions: i.app_permissions.clone(),
+        interaction: i.clone(),
+    }
+}
+
+/// The ambient interaction session; a layer holds one request's Context.
+pub service Session {
+    fn current() -> Context
+}
+
+/// The current interaction's Context.
+pub fn context() -> Context needs { Session } {
+    Session.current()
+}
+
+/// Holds a Context for one request (`move` constructor param).
+pub layer Session.Live(move ctx: Context): Session {
+    fn current() -> Context { ctx.clone() }
+}

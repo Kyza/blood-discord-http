@@ -1,0 +1,105 @@
+/// Interaction response JSON and HTTP response tests.
+namespace discord
+
+priv fn json_component(text: str) -> std.json.Value {
+    std.json.Value.parse(text) ?? std.json.Value.Null
+}
+
+test "message flag constants match Discord's values" {
+    assert FLAG_EPHEMERAL == 64u64
+    assert FLAG_IS_COMPONENTS_V2 == 32768u64
+}
+
+test "response type codes cover the wire types" {
+    assert InteractionResponseType.Pong.code() == 1u64
+    assert InteractionResponseType.ChannelMessageWithSource.code() == 4u64
+    assert InteractionResponseType.DeferredChannelMessageWithSource.code() == 5u64
+    assert InteractionResponseType.DeferredUpdateMessage.code() == 6u64
+    assert InteractionResponseType.UpdateMessage.code() == 7u64
+    assert InteractionResponseType.AutocompleteResult.code() == 8u64
+    assert InteractionResponseType.Modal.code() == 9u64
+    assert InteractionResponseType.from_code(1u64) == .Some(.Pong)
+    assert InteractionResponseType.from_code(4u64) == .Some(.ChannelMessageWithSource)
+    assert InteractionResponseType.from_code(5u64) == .Some(.DeferredChannelMessageWithSource)
+    assert InteractionResponseType.from_code(6u64) == .Some(.DeferredUpdateMessage)
+    assert InteractionResponseType.from_code(7u64) == .Some(.UpdateMessage)
+    assert InteractionResponseType.from_code(8u64) == .Some(.AutocompleteResult)
+    assert InteractionResponseType.from_code(9u64) == .Some(.Modal)
+    assert InteractionResponseType.from_code(2u64) is .None
+    assert InteractionResponseType.from_code(10u64) is .None
+}
+
+test "PONG serializes as exactly {\"type\":1}" {
+    let reply: Reply = Reply.pong()
+    assert reply.kind is .Pong
+    assert reply.data is .None
+    assert reply.to_json() == "{\"type\":1}"
+}
+
+test "text replies serialize exact JSON" {
+    assert Reply.text("Hello, world!").to_json() == "{\"type\":4,\"data\":{\"content\":\"Hello, world!\"}}"
+    assert Reply.ephemeral("nope").to_json() == "{\"type\":4,\"data\":{\"content\":\"nope\",\"flags\":64}}"
+    assert Reply.update_text("Updated").to_json() == "{\"type\":7,\"data\":{\"content\":\"Updated\"}}"
+}
+
+test "deferred replies serialize exact JSON" {
+    assert Reply.defer_message(false).to_json() == "{\"type\":5}"
+    assert Reply.defer_message(true).to_json() == "{\"type\":5,\"data\":{\"flags\":64}}"
+    assert Reply.defer_update().to_json() == "{\"type\":6}"
+}
+
+test "autocomplete reply serializes exact JSON with choices in order" {
+    let choices: Vec<Choice> = [
+        Choice { name: "Dog", value: "animal_dog" },
+        Choice { name: "Cat", value: "animal_cat" },
+    ]
+    let reply: Reply = Reply.autocomplete(choices)
+    assert reply.kind is .AutocompleteResult
+    assert reply.to_json() == "{\"type\":8,\"data\":{\"choices\":[{\"name\":\"Dog\",\"value\":\"animal_dog\"},{\"name\":\"Cat\",\"value\":\"animal_cat\"}]}}"
+}
+
+test "modal reply serializes exact JSON with components" {
+    let components: Vec<std.json.Value> = [
+        json_component("{\"type\":18,\"label\":\"Name\",\"component\":{\"type\":4,\"custom_id\":\"name\",\"style\":1}}")
+    ]
+    let reply: Reply = Reply.modal("bug_modal", "Bug Report", components)
+    assert reply.kind is .Modal
+    assert reply.to_json() == "{\"type\":9,\"data\":{\"custom_id\":\"bug_modal\",\"title\":\"Bug Report\",\"components\":[{\"type\":18,\"label\":\"Name\",\"component\":{\"type\":4,\"custom_id\":\"name\",\"style\":1}}]}}"
+    assert Reply.modal("empty", "Title").to_json() == "{\"type\":9,\"data\":{\"custom_id\":\"empty\",\"title\":\"Title\",\"components\":[]}}"
+}
+
+test "message data serializes content, flags, components and embeds in order" {
+    let components: Vec<std.json.Value> = [
+        json_component("{\"type\":10,\"content\":\"Hello\"}")
+    ]
+    let embeds: Vec<std.json.Value> = [
+        json_component("{\"title\":\"Embed\"}")
+    ]
+    let reply: Reply = Reply {
+        kind: .ChannelMessageWithSource,
+        data: .Some(.Message(MessageData {
+            content: .Some("hi"),
+            flags: FLAG_IS_COMPONENTS_V2,
+            components,
+            embeds,
+        })),
+    }
+    assert reply.to_json() == "{\"type\":4,\"data\":{\"content\":\"hi\",\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"Hello\"}],\"embeds\":[{\"title\":\"Embed\"}]}}"
+}
+
+test "message content is JSON-escaped" {
+    assert Reply.text("say \"hi\"\nbye").to_json() == r#"{"type":4,"data":{"content":"say \"hi\"\nbye"}}"#
+    assert Reply.text("tab\there").to_json() == r#"{"type":4,"data":{"content":"tab\there"}}"#
+}
+
+test "Reply.to_response returns 200 application/json with the reply body" {
+    let res: http.Response = Reply.ephemeral("nope").to_response()
+    assert res.status == 200u16
+    assert res.content_type == "application/json"
+    assert res.headers == ""
+    assert res.body == http.Body.Text("{\"type\":4,\"data\":{\"content\":\"nope\",\"flags\":64}}")
+    let pong: http.Response = Reply.pong().to_response()
+    assert pong.status == 200u16
+    assert pong.content_type == "application/json"
+    assert pong.body == http.Body.Text("{\"type\":1}")
+}
