@@ -1,6 +1,6 @@
 /// Discord interaction payloads: the Interaction object, its polymorphic `data`, and the
 /// type-specific data structures.
-namespace discord
+namespace discord_http
 
 /// The kind of an interaction (`Receiving and Responding` interaction type table).
 @derive(Copy, Eq, Show)

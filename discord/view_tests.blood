@@ -1,5 +1,5 @@
 /// Tests for the Components V2 view builder, JSON serialization and validation.
-namespace discord
+namespace discord_http
 
 @derive(Copy)
 priv enum TestEvent {
@@ -47,7 +47,7 @@ impl Event for TestEvent {
 priv fn texts(n: u64) -> Vec<Component> {
     let out: Vec<Component> = []
     for _ in 0..n {
-        out.push(discord.text("x"))
+        out.push(discord_http.text("x"))
     }
     out
 }
@@ -55,7 +55,7 @@ priv fn texts(n: u64) -> Vec<Component> {
 priv fn buttons(n: u64) -> Vec<Component> {
     let out: Vec<Component> = []
     for i in 0..n {
-        out.push(discord.button("b${i}", TestEvent.Inc))
+        out.push(discord_http.button("b${i}", TestEvent.Inc))
     }
     out
 }
@@ -63,7 +63,7 @@ priv fn buttons(n: u64) -> Vec<Component> {
 priv fn select_options(n: u64) -> Vec<SelectOption> {
     let out: Vec<SelectOption> = []
     for i in 0..n {
-        out.push(discord.option("l${i}", "v${i}"))
+        out.push(discord_http.option("l${i}", "v${i}"))
     }
     out
 }
@@ -91,18 +91,18 @@ test "action row of buttons matches the Discord reference example" {
 
 test "container with text display matches the Discord reference example" {
     let v: View = view().container([
-        discord.text("# You have encountered a wild coyote!"),
-        discord.text("What would you like to do?"),
+        discord_http.text("# You have encountered a wild coyote!"),
+        discord_http.text("What would you like to do?"),
     ])
     assert v.components_json("1") == r##"[{"type":17,"components":[{"type":10,"content":"# You have encountered a wild coyote!"},{"type":10,"content":"What would you like to do?"}]}]"##
-    let accented: Component = discord.container([discord.text("hi")]).with_accent(703487u64)
+    let accented: Component = discord_http.container([discord_http.text("hi")]).with_accent(703487u64)
     assert Component.to_json(accented, "1") == r##"{"type":17,"accent_color":703487,"components":[{"type":10,"content":"hi"}]}"##
 }
 
 test "section with accessory thumbnail matches the Discord reference example" {
     let v: View = view().section(
         "# Real Game v7.3",
-        discord.thumbnail("https://websitewithopensourceimages/gamepreview.webp"),
+        discord_http.thumbnail("https://websitewithopensourceimages/gamepreview.webp"),
     )
     assert v.components_json("7") == r##"[{"type":9,"components":[{"type":10,"content":"# Real Game v7.3"}],"accessory":{"type":11,"media":{"url":"https://websitewithopensourceimages/gamepreview.webp"}}}]"##
 }
@@ -146,8 +146,8 @@ test "separator, media gallery and file match the Discord reference examples" {
 
 test "collapsible matches the Discord reference example" {
     let v: View = view().collapsible([
-        collapsible_item("New Content", [discord.text("Bort and Morg")]).expanded(),
-        collapsible_item_description("Fixes", "Bug fixes", [discord.text("Cows can't stack")]),
+        collapsible_item("New Content", [discord_http.text("Bort and Morg")]).expanded(),
+        collapsible_item_description("Fixes", "Bug fixes", [discord_http.text("Cows can't stack")]),
     ])
     assert v.components_json("1") == r##"[{"type":24,"items":[{"label":"New Content","expanded":true,"components":[{"type":10,"content":"Bort and Morg"}]},{"label":"Fixes","description":"Bug fixes","components":[{"type":10,"content":"Cows can't stack"}]}]}]"##
 }
@@ -175,8 +175,8 @@ test "raw component escape hatch emits its JSON verbatim" {
 test "memo combinator evaluates the closure and appends its components" {
     let state: u64 = 5u64
     let v: View = view()
-        .memo(state, { => [discord.text("memo ${state}")] })
-        .memo("k", { => [discord.text("second")] })
+        .memo(state, { => [discord_http.text("memo ${state}")] })
+        .memo("k", { => [discord_http.text("second")] })
     assert v.components_json("1") == r##"[{"type":10,"content":"memo 5"},{"type":10,"content":"second"}]"##
 }
 
@@ -201,11 +201,11 @@ test "fluent builder covers separator, thumbnail, media gallery, file, overflow 
     assert v.components_json("5") == r##"[{"type":10,"content":"a"},{"type":14},{"type":11,"media":{"url":"https://x/t.webp"}},{"type":12,"items":[{"media":{"url":"https://x/1.webp"}}]},{"type":12,"items":[{"media":{"url":"https://x/2.webp"}}]},{"type":13,"file":{"url":"attachment://f.txt"}},{"type":25,"groups":[{"components":[{"type":26,"custom_id":"5:Inc","label":"Go","style":1}]}]},{"type":14,"divider":false,"spacing":2},{"type":10,"content":"raw"}]"##
 }
 
-test "the public API resolves through the discord. prefix" {
-    let v: discord.View = discord.view().text("hi")
+test "the public API resolves through the discord_http. prefix" {
+    let v: discord_http.View = discord_http.view().text("hi")
     assert v.components_json("1") == r##"[{"type":10,"content":"hi"}]"##
-    assert discord.MAX_COMPONENTS == 40u64
-    assert discord.Violation.RowEmpty.describe() == "action row has no children (min 1)"
+    assert discord_http.MAX_COMPONENTS == 40u64
+    assert discord_http.Violation.RowEmpty.describe() == "action row has no children (min 1)"
 }
 
 test "all component type codes match Discord's table" {
@@ -325,13 +325,13 @@ test "8 overflow items is valid; 9 reports OverflowMenuTooWide" {
 test "10 collapsible items is valid; 11 reports CollapsibleTooManyItems" {
     let items10: Vec<CollapsibleItem> = []
     for i in 0..10u64 {
-        items10.push(collapsible_item("i${i}", [discord.text("t")]))
+        items10.push(collapsible_item("i${i}", [discord_http.text("t")]))
     }
     let ok_view: View = view().collapsible(items10)
     assert ok_view.validate("k").len() == 0u64
     let items11: Vec<CollapsibleItem> = []
     for i in 0..11u64 {
-        items11.push(collapsible_item("i${i}", [discord.text("t")]))
+        items11.push(collapsible_item("i${i}", [discord_http.text("t")]))
     }
     let bad_view: View = view().collapsible(items11)
     let violations: Vec<Violation> = bad_view.validate("k")

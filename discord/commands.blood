@@ -1,44 +1,44 @@
-/// `@derive(discord.Commands)` on a `service`: generates the command manifest, typed command
+/// `@derive(discord_http.Commands)` on a `service`: generates the command manifest, typed command
 /// and autocomplete dispatch, event decoding, the view helpers, background worker glue and the
 /// `App` layer.
 ///
 /// Marker attributes on the service's operations:
-/// - `@discord.command(description: "...", name: "...", group: "...", background: true, ephemeral: true)`
-/// - `@discord.render fn view(state: S) -> discord.View`
-/// - `@discord.update fn update(state: S, event: E) -> discord.Update<S>`
-/// - `@discord.autocomplete fn city(query: str) -> Vec<discord.Choice>`
-/// - `@discord.user_command fn inspect(target: discord.User) -> ...`
-/// - `@discord.message_command fn quote(target: discord.Message) -> ...`
+/// - `@discord_http.command(description: "...", name: "...", group: "...", background: true, ephemeral: true)`
+/// - `@discord_http.render fn view(state: S) -> discord_http.View`
+/// - `@discord_http.update fn update(state: S, event: E) -> discord_http.Update<S>`
+/// - `@discord_http.autocomplete fn city(query: str) -> Vec<discord_http.Choice>`
+/// - `@discord_http.user_command fn inspect(target: discord_http.User) -> ...`
+/// - `@discord_http.message_command fn quote(target: discord_http.Message) -> ...`
 ///
 /// Option metadata on a command parameter is written
-/// `@discord.option.Option(description: "...", min: N, max: N, min_length: N, max_length: N,
+/// `@discord_http.option.Option(description: "...", min: N, max: N, min_length: N, max_length: N,
 /// autocomplete: "city")`: Blood only reads parameter attributes whose trait is the deriving
-/// trait or its `attr_owner`, and a trait named `Option` in `namespace discord` would shadow the
+/// trait or its `attr_owner`, and a trait named `Option` in `namespace discord_http` would shadow the
 /// prelude `Option<T>` type for the whole package, so the attribute owner lives in
-/// `discord.option` (spelled `@discord.option.Option(...)`; a bare `@Option(...)` is the
+/// `discord_http.option` (spelled `@discord_http.option.Option(...)`; a bare `@Option(...)` is the
 /// prelude type and is silently ignored by the compiler, so the deriver then refuses the missing
-/// description). `autocomplete` is the string name of a `@discord.autocomplete` method: Blood
+/// description). `autocomplete` is the string name of a `@discord_http.autocomplete` method: Blood
 /// cannot resolve a service op as a function-valued attribute.
 ///
 /// Option type mapping: `str` -> STRING (3), `i64` -> INTEGER (4), `f64` -> NUMBER (10),
-/// `bool` -> BOOLEAN (5), `discord.User` -> USER (6), `discord.Channel` -> CHANNEL (7),
-/// `discord.Role` -> ROLE (8), `discord.Mentionable` -> MENTIONABLE (9), `discord.Attachment` ->
+/// `bool` -> BOOLEAN (5), `discord_http.User` -> USER (6), `discord_http.Channel` -> CHANNEL (7),
+/// `discord_http.Role` -> ROLE (8), `discord_http.Mentionable` -> MENTIONABLE (9), `discord_http.Attachment` ->
 /// ATTACHMENT (11); `Option<T>` is optional (`required` omitted, defaults to false); a fieldless
 /// non-linear enum is STRING with choices (name = value = variant name).
 ///
 /// Command names: a slash command's name is `name:` or the method name; `group: "g"` turns its
 /// command name into a subcommand (type 1) of the top-level command `g` (the group's top-level
 /// description is the group name; one group level only). Commands return the state type `S` or
-/// `discord.Update<S>`; `view` and `update` may declare `fails` (caught and answered with
+/// `discord_http.Update<S>`; `view` and `update` may declare `fails` (caught and answered with
 /// `config.strings.failed`). `S` must implement `std.Json` (derive it on the state type).
 ///
 /// `background: true` commands answer `DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE` (type 5; with
 /// `EPHEMERAL` only when the command also has `ephemeral: true`) immediately, submit the raw
-/// interaction request body to `discord.Background`, and are executed by `{T}.Background` (a
-/// `discord.BackgroundHandler`) on the worker pool started by `discord.serve` /
-/// `discord.serve_with`. The worker enters the interaction's `discord.Session`, runs the command
+/// interaction request body to `discord_http.Background`, and are executed by `{T}.Background` (a
+/// `discord_http.BackgroundHandler`) on the worker pool started by `discord_http.serve` /
+/// `discord_http.serve_with`. The worker enters the interaction's `discord_http.Session`, runs the command
 /// method, renders and validates the view under the interaction id as view key, stores the view
-/// record and edits the original response with `discord.Rest.edit_original` (payload
+/// record and edits the original response with `discord_http.Rest.edit_original` (payload
 /// `{"flags":32768,"components":[...]}`, IS_COMPONENTS_V2 only). A failed handler, failed view,
 /// unknown command or invalid view edits the original with the matching `config.strings.*`
 /// text (with `EPHEMERAL` when the deferred reply was ephemeral). When the background queue is
@@ -46,53 +46,53 @@
 ///
 /// Generated items in the `{T}` namespace:
 /// - `{T}.manifest() -> str` — the JSON array of application commands for bulk overwrite.
-/// - `{T}.view_of(state: S) -> discord.View` — calls the `@discord.render` method.
-/// - `{T}.validate(state: S) -> Vec<discord.Violation>` — `view_of(state).validate("")`.
-/// - `{T}.view_outcome(state: S) -> discord.ViewOutcome` — `view_of` catching `fails`.
-/// - `{T}.invoke_update(state: S, event: E) -> discord.UpdateOutcome<S>` — `update` catching `fails`.
-/// - `{T}.decode_event(code: str, input: discord.EventInput) -> Option<E>` — event code + payload
-///   to the event enum (the raw escape hatch fills a single `discord.RawEvent` field variant).
-/// - `{T}.dispatch_command(interaction: discord.Interaction) -> discord.CommandResult<S>`.
-/// - `{T}.dispatch_autocomplete(interaction: discord.Interaction) -> discord.AutocompleteResult`.
-/// - `{T}.apply_update(update: discord.Update<S>, interaction, config, record, ephemeral)`.
-/// - `{T}.route(interaction: discord.Interaction, config: discord.Config) -> http.Response`.
-/// - `{T}.is_background_command(interaction: discord.Interaction) -> bool` — whether the
+/// - `{T}.view_of(state: S) -> discord_http.View` — calls the `@discord_http.render` method.
+/// - `{T}.validate(state: S) -> Vec<discord_http.Violation>` — `view_of(state).validate("")`.
+/// - `{T}.view_outcome(state: S) -> discord_http.ViewOutcome` — `view_of` catching `fails`.
+/// - `{T}.invoke_update(state: S, event: E) -> discord_http.UpdateOutcome<S>` — `update` catching `fails`.
+/// - `{T}.decode_event(code: str, input: discord_http.EventInput) -> Option<E>` — event code + payload
+///   to the event enum (the raw escape hatch fills a single `discord_http.RawEvent` field variant).
+/// - `{T}.dispatch_command(interaction: discord_http.Interaction) -> discord_http.CommandResult<S>`.
+/// - `{T}.dispatch_autocomplete(interaction: discord_http.Interaction) -> discord_http.AutocompleteResult`.
+/// - `{T}.apply_update(update: discord_http.Update<S>, interaction, config, record, ephemeral)`.
+/// - `{T}.route(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`.
+/// - `{T}.is_background_command(interaction: discord_http.Interaction) -> bool` — whether the
 ///   interaction's command key matches a command declared with `background: true`.
-/// - `{T}.background_ephemeral(interaction: discord.Interaction) -> bool` — whether it matches a
+/// - `{T}.background_ephemeral(interaction: discord_http.Interaction) -> bool` — whether it matches a
 ///   command declared with both `background: true` and `ephemeral: true`.
-/// - `layer {T}.Background(move config: discord.Config): discord.BackgroundHandler needs { {T},
-///   discord.Session, discord.Store, discord.Rest, std.sys.Clock, std.Log }`.
-/// - `{T}.sync(config: discord.Config, scope: discord.Scope) -> bool` — `discord.sync(config,
+/// - `layer {T}.Background(move config: discord_http.Config): discord_http.BackgroundHandler needs { {T},
+///   discord_http.Session, discord_http.Store, discord_http.Rest, std.sys.Clock, std.Log }`.
+/// - `{T}.sync(config: discord_http.Config, scope: discord_http.Scope) -> bool` — `discord_http.sync(config,
 ///   {T}.manifest(), scope)` (needs `http.Client`).
-/// - `layer {T}.App(move config: discord.Config): http.App needs { {T}, discord.Session,
-///   discord.Store, discord.Rest, discord.Background, std.sys.Clock, std.Log }`.
-namespace discord
+/// - `layer {T}.App(move config: discord_http.Config): http.App needs { {T}, discord_http.Session,
+///   discord_http.Store, discord_http.Rest, discord_http.Background, std.sys.Clock, std.Log }`.
+namespace discord_http
 
 // ── Operation marker traits ────────────────────────────────────────────────────────────────
 
 /// Marks a slash command method.
 pub trait command {}
 
-/// Marks the view method: `@discord.render fn view(state: S) -> discord.View`.
+/// Marks the view method: `@discord_http.render fn view(state: S) -> discord_http.View`.
 pub trait render {}
 
-/// Marks the update method: `@discord.update fn update(state: S, event: E) -> discord.Update<S>`.
+/// Marks the update method: `@discord_http.update fn update(state: S, event: E) -> discord_http.Update<S>`.
 pub trait update {}
 
-/// Marks an autocomplete method: `@discord.autocomplete fn city(query: str) -> Vec<discord.Choice>`.
+/// Marks an autocomplete method: `@discord_http.autocomplete fn city(query: str) -> Vec<discord_http.Choice>`.
 pub trait autocomplete {}
 
-/// Marks a user context-menu command: `@discord.user_command fn inspect(target: discord.User) -> ...`.
+/// Marks a user context-menu command: `@discord_http.user_command fn inspect(target: discord_http.User) -> ...`.
 pub trait user_command {}
 
-/// Marks a message context-menu command: `@discord.message_command fn quote(target: discord.Message) -> ...`.
+/// Marks a message context-menu command: `@discord_http.message_command fn quote(target: discord_http.Message) -> ...`.
 pub trait message_command {}
 
 // ── Parameter attribute owner ──────────────────────────────────────────────────────────────
 
-namespace discord.option
+namespace discord_http.option
 
-/// Attribute schema accepted inside `@discord.option.Option(...)` on a command parameter.
+/// Attribute schema accepted inside `@discord_http.option.Option(...)` on a command parameter.
 pub struct OptionAttrs {
     /// The option description, 1-100 characters (required on every command parameter).
     pub description: str = ""
@@ -104,23 +104,23 @@ pub struct OptionAttrs {
     pub min_length: i64 = 0
     /// Maximum length for STRING options (`1..=6000`).
     pub max_length: i64 = 0
-    /// Name of a `@discord.autocomplete` method of the same service.
+    /// Name of a `@discord_http.autocomplete` method of the same service.
     pub autocomplete: str = ""
 }
 
-/// Parameter attribute owner: `@discord.option.Option(description: "...", ...)`.
+/// Parameter attribute owner: `@discord_http.option.Option(description: "...", ...)`.
 ///
-/// A trait named `Option` in `namespace discord` would shadow the prelude `Option<T>` type for
-/// every file in the package, so the attribute owner lives in `discord.option`.
+/// A trait named `Option` in `namespace discord_http` would shadow the prelude `Option<T>` type for
+/// every file in the package, so the attribute owner lives in `discord_http.option`.
 @deriver(derive_option_owner, attrs: OptionAttrs)
 pub trait Option {}
 
-/// `discord.option.Option` is an attribute owner only; it is never derived.
+/// `discord_http.option.Option` is an attribute owner only; it is never derived.
 pub fn derive_option_owner(s: std.meta.Schema) -> std.meta.DerivePlan {
-    std.meta.DerivePlan.Refuse { field: "", reason: "discord.option.Option is an attribute owner only" }
+    std.meta.DerivePlan.Refuse { field: "", reason: "discord_http.option.Option is an attribute owner only" }
 }
 
-namespace discord
+namespace discord_http
 
 // ── Deriver specs ──────────────────────────────────────────────────────────────────────────
 
@@ -176,12 +176,12 @@ priv struct CommandSpec {
     priv can_fail: bool,
 }
 
-/// The event enum of the `@discord.update` method, validated at derive time.
+/// The event enum of the `@discord_http.update` method, validated at derive time.
 priv struct EventSpec {
     priv event_def: std.meta.Def,
     priv event_ty: std.meta.Ty,
     priv variants: Vec<std.meta.Variant>,
-    /// The first variant holding exactly one `discord.RawEvent` field (the raw escape hatch).
+    /// The first variant holding exactly one `discord_http.RawEvent` field (the raw escape hatch).
     priv raw_variant: Option<str>,
     priv raw_field: str,
 }
@@ -435,20 +435,20 @@ priv fn parse_param(
             std.meta.Scalar.Bool => kind = "bool",
             _ => fail refuse(
                 p.name,
-                "unsupported option type `${type_label(s, inner_ty)}` on `@discord.option.Option` for `${p.name}`",
+                "unsupported option type `${type_label(s, inner_ty)}` on `@discord_http.option.Option` for `${p.name}`",
             ),
         },
         std.meta.TyNode.Named { def, .. } => {
             let path: str = std.meta.def_info(s, def).path
-            if path == "discord.User" {
+            if path == "discord_http.User" {
                 kind = "user"
-            } else if path == "discord.Channel" {
+            } else if path == "discord_http.Channel" {
                 kind = "channel"
-            } else if path == "discord.Role" {
+            } else if path == "discord_http.Role" {
                 kind = "role"
-            } else if path == "discord.Mentionable" {
+            } else if path == "discord_http.Mentionable" {
                 kind = "mentionable"
-            } else if path == "discord.Attachment" {
+            } else if path == "discord_http.Attachment" {
                 kind = "attachment"
             } else {
                 match std.meta.def_info(s, def).shape {
@@ -473,14 +473,14 @@ priv fn parse_param(
                     }
                     _ => fail refuse(
                         p.name,
-                        "unsupported option type `${path}` on `@discord.option.Option` for `${p.name}`",
+                        "unsupported option type `${path}` on `@discord_http.option.Option` for `${p.name}`",
                     ),
                 }
             }
         }
         _ => fail refuse(
             p.name,
-            "unsupported option type `${type_label(s, inner_ty)}` on `@discord.option.Option` for `${p.name}`",
+            "unsupported option type `${type_label(s, inner_ty)}` on `@discord_http.option.Option` for `${p.name}`",
         ),
     }
 
@@ -493,7 +493,7 @@ priv fn parse_param(
     if description == "" {
         fail refuse(
             p.name,
-            "option `${p.name}` of `${op_name}` needs a description: write `@discord.option.Option(description: \"...\")`",
+            "option `${p.name}` of `${op_name}` needs a description: write `@discord_http.option.Option(description: \"...\")`",
         )
     }
     if !valid_description(description) {
@@ -530,7 +530,7 @@ priv fn parse_param(
         if !vec_contains(autocomplete_names, autocomplete_name) {
             fail refuse(
                 p.name,
-                "`autocomplete: \"${autocomplete_name}\"` names no `@discord.autocomplete` method",
+                "`autocomplete: \"${autocomplete_name}\"` names no `@discord_http.autocomplete` method",
             )
         }
     }
@@ -552,8 +552,8 @@ priv fn parse_param(
     }
 }
 
-/// Parses one command method (`@discord.command`, `@discord.user_command` or
-/// `@discord.message_command`).
+/// Parses one command method (`@discord_http.command`, `@discord_http.user_command` or
+/// `@discord_http.message_command`).
 priv fn parse_command(
     s: std.meta.Schema,
     op: std.meta.OpSig,
@@ -570,7 +570,7 @@ priv fn parse_command(
             arg.key == "name" || arg.key == "description"
         }
         if !ok {
-            fail refuse(op.sig.name, "unknown attribute key `${arg.key}` on @discord.${marker}")
+            fail refuse(op.sig.name, "unknown attribute key `${arg.key}` on @discord_http.${marker}")
         }
     }
     let description: str = std.meta.attr_str(attr.args, "description", "")?
@@ -582,7 +582,7 @@ priv fn parse_command(
     let name: str = if name_arg == "" { op.sig.name.clone() } else { name_arg.clone() }
     let group: str = if marker == "command" { group_arg.clone() } else { "" }
     if marker != "command" && group_arg != "" {
-        fail refuse(op.sig.name, "`group` applies only to @discord.command")
+        fail refuse(op.sig.name, "`group` applies only to @discord_http.command")
     }
     if marker == "command" {
         if !valid_slash_name(name) {
@@ -600,7 +600,7 @@ priv fn parse_command(
         if description == "" {
             fail refuse(
                 op.sig.name,
-                "command `${name}` needs a description: write `@discord.command(description: \"...\")`",
+                "command `${name}` needs a description: write `@discord_http.command(description: \"...\")`",
             )
         }
         if !valid_description(description) {
@@ -643,38 +643,38 @@ priv fn parse_command(
         }
     } else if marker == "user_command" {
         if op.sig.params.len() != 1u64
-            || !is_named_path(s, op.sig.params[0].ty, "discord.User")
+            || !is_named_path(s, op.sig.params[0].ty, "discord_http.User")
         {
-            fail refuse(op.sig.name, "@discord.user_command takes one `target: discord.User` parameter")
+            fail refuse(op.sig.name, "@discord_http.user_command takes one `target: discord_http.User` parameter")
         }
     } else {
         if op.sig.params.len() != 1u64
-            || !is_named_path(s, op.sig.params[0].ty, "discord.Message")
+            || !is_named_path(s, op.sig.params[0].ty, "discord_http.Message")
         {
-            fail refuse(op.sig.name, "@discord.message_command takes one `target: discord.Message` parameter")
+            fail refuse(op.sig.name, "@discord_http.message_command takes one `target: discord_http.Message` parameter")
         }
     }
 
-    let returns_update: bool = is_named_path(s, op.sig.return_type, "discord.Update")
+    let returns_update: bool = is_named_path(s, op.sig.return_type, "discord_http.Update")
     if returns_update {
         match std.meta.ty_node(s, op.sig.return_type) {
             std.meta.TyNode.Named { args, .. } => {
                 if args.len() != 1u64 {
-                    fail refuse(op.sig.name, "`discord.Update` needs the state type argument")
+                    fail refuse(op.sig.name, "`discord_http.Update` needs the state type argument")
                 }
                 if !same_type(s, args[0], state_ty) {
                     fail refuse(
                         op.sig.name,
-                        "command `${name}` returns `discord.Update<${type_label(s, args[0])}>` but the state type is `${type_label(s, state_ty)}`",
+                        "command `${name}` returns `discord_http.Update<${type_label(s, args[0])}>` but the state type is `${type_label(s, state_ty)}`",
                     )
                 }
             }
-            _ => fail refuse(op.sig.name, "`discord.Update` needs the state type argument"),
+            _ => fail refuse(op.sig.name, "`discord_http.Update` needs the state type argument"),
         }
     } else if !same_type(s, op.sig.return_type, state_ty) {
         fail refuse(
             op.sig.name,
-            "command `${name}` must return the state type `${type_label(s, state_ty)}` or `discord.Update<${type_label(s, state_ty)}>`",
+            "command `${name}` must return the state type `${type_label(s, state_ty)}` or `discord_http.Update<${type_label(s, state_ty)}>`",
         )
     }
 
@@ -692,23 +692,23 @@ priv fn parse_command(
     }
 }
 
-/// Validates one `@discord.autocomplete` method: `fn city(query: str) -> Vec<discord.Choice>`.
+/// Validates one `@discord_http.autocomplete` method: `fn city(query: str) -> Vec<discord_http.Choice>`.
 priv fn check_autocomplete_op(s: std.meta.Schema, op: std.meta.OpSig) fails { std.meta.Refused } {
     if op.sig.params.len() != 1u64 || !(std.meta.ty_node(s, op.sig.params[0].ty) is std.meta.TyNode.Str) {
-        fail refuse(op.sig.name, "an @discord.autocomplete method takes one `query: str` parameter")
+        fail refuse(op.sig.name, "an @discord_http.autocomplete method takes one `query: str` parameter")
     }
     match std.meta.instance_item(s, op.sig.return_type, "std.Vec") {
         .Some(elem) => {
-            if !is_named_path(s, elem, "discord.Choice") {
-                fail refuse(op.sig.name, "an @discord.autocomplete method returns `Vec<discord.Choice>`")
+            if !is_named_path(s, elem, "discord_http.Choice") {
+                fail refuse(op.sig.name, "an @discord_http.autocomplete method returns `Vec<discord_http.Choice>`")
             }
         }
-        .None => fail refuse(op.sig.name, "an @discord.autocomplete method returns `Vec<discord.Choice>`"),
+        .None => fail refuse(op.sig.name, "an @discord_http.autocomplete method returns `Vec<discord_http.Choice>`"),
     }
 }
 
 /// The event field kind for a field type: "str", "i64", "bool", "values" (Vec<str>), "raw"
-/// (discord.RawEvent), or "" when unsupported.
+/// (discord_http.RawEvent), or "" when unsupported.
 priv fn event_field_kind(s: std.meta.Schema, ty: std.meta.Ty) -> str {
     match std.meta.ty_node(s, ty) {
         std.meta.TyNode.Str => "str",
@@ -720,7 +720,7 @@ priv fn event_field_kind(s: std.meta.Schema, ty: std.meta.Ty) -> str {
         },
         std.meta.TyNode.Named { def, .. } => {
             let path: str = std.meta.def_info(s, def).path
-            if path == "discord.RawEvent" {
+            if path == "discord_http.RawEvent" {
                 "raw"
             } else {
                 match std.meta.instance_item(s, ty, "std.Vec") {
@@ -752,7 +752,7 @@ priv fn build_event_spec(s: std.meta.Schema, ty: std.meta.Ty) -> EventSpec fails
                         if kind == "" {
                             fail refuse(
                                 v.name,
-                                "event field `${v.name}.${f.name}` has unsupported type `${type_label(s, f.ty)}`; use str, i64, bool, Vec<str> or discord.RawEvent",
+                                "event field `${v.name}.${f.name}` has unsupported type `${type_label(s, f.ty)}`; use str, i64, bool, Vec<str> or discord_http.RawEvent",
                             )
                         }
                         if kind == "raw" && v.fields.len() == 1u64 && raw_variant is .None {
@@ -763,9 +763,9 @@ priv fn build_event_spec(s: std.meta.Schema, ty: std.meta.Ty) -> EventSpec fails
                 }
                 EventSpec { event_def: def, event_ty: ty, variants, raw_variant, raw_field }
             }
-            _ => fail refuse("", "the update event type must be an enum with `@derive(discord.Event)`"),
+            _ => fail refuse("", "the update event type must be an enum with `@derive(discord_http.Event)`"),
         },
-        _ => fail refuse("", "the update event type must be an enum with `@derive(discord.Event)`"),
+        _ => fail refuse("", "the update event type must be an enum with `@derive(discord_http.Event)`"),
     }
 }
 
@@ -1999,7 +1999,7 @@ priv fn background_ephemeral_expr(mut b: std.meta.Builder) -> std.meta.Expr {
     ephemeral_call
 }
 
-/// `{ let vo = {T}.view_outcome(state); discord.background_render<S>(interaction, config, state,
+/// `{ let vo = {T}.view_outcome(state); discord_http.background_render<S>(interaction, config, state,
 /// vo, ephemeral) }` (or `background_deactivate<S>` when `deactivate` is true).
 priv fn background_render_state(
     mut b: std.meta.Builder,
@@ -2026,7 +2026,7 @@ priv fn background_render_state(
 }
 
 /// Generates `{T}.is_background_command` (or `{T}.background_ephemeral` when `only_ephemeral`
-/// is true): a match on `discord.command_key` of the interaction's command data.
+/// is true): a match on `discord_http.command_key` of the interaction's command data.
 priv fn emit_background_check(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
@@ -2080,9 +2080,9 @@ priv fn emit_background_check(
     }
 }
 
-/// Generates `layer {T}.Background(move config: discord.Config): discord.BackgroundHandler`:
+/// Generates `layer {T}.Background(move config: discord_http.Config): discord_http.BackgroundHandler`:
 /// decode the job's interaction JSON, enter/leave the ambient session, dispatch the command
-/// method, and apply the outcome through `discord.background_*` helpers.
+/// method, and apply the outcome through `discord_http.background_*` helpers.
 priv fn emit_background_layer(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
@@ -2227,8 +2227,8 @@ priv fn emit_background_layer(
     }
 }
 
-/// Generates `{T}.sync(config: discord.Config, scope: discord.Scope) -> bool`:
-/// `discord.sync(config, {T}.manifest(), scope)`.
+/// Generates `{T}.sync(config: discord_http.Config, scope: discord_http.Scope) -> bool`:
+/// `discord_http.sync(config, {T}.manifest(), scope)`.
 priv fn emit_sync(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
@@ -2258,95 +2258,95 @@ priv fn emit_sync(
 // ── Plan entry point ───────────────────────────────────────────────────────────────────────
 
 priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } {
-    let attr_command: std.meta.Def = std.meta.declared_use(s, "discord.command")?
-    let attr_render: std.meta.Def = std.meta.declared_use(s, "discord.render")?
-    let attr_update: std.meta.Def = std.meta.declared_use(s, "discord.update")?
-    let attr_autocomplete: std.meta.Def = std.meta.declared_use(s, "discord.autocomplete")?
-    let attr_user_command: std.meta.Def = std.meta.declared_use(s, "discord.user_command")?
-    let attr_message_command: std.meta.Def = std.meta.declared_use(s, "discord.message_command")?
-    let view_def: std.meta.Def = std.meta.declared_use(s, "discord.View")?
-    let violation_def: std.meta.Def = std.meta.declared_use(s, "discord.Violation")?
-    let view_outcome_def: std.meta.Def = std.meta.declared_use(s, "discord.ViewOutcome")?
-    let update_outcome_def: std.meta.Def = std.meta.declared_use(s, "discord.UpdateOutcome")?
-    let command_result_def: std.meta.Def = std.meta.declared_use(s, "discord.CommandResult")?
-    let autocomplete_result_def: std.meta.Def = std.meta.declared_use(s, "discord.AutocompleteResult")?
-    let view_load_def: std.meta.Def = std.meta.declared_use(s, "discord.ViewLoad")?
-    let preamble_def: std.meta.Def = std.meta.declared_use(s, "discord.Preamble")?
-    let update_def: std.meta.Def = std.meta.declared_use(s, "discord.Update")?
-    let config_def: std.meta.Def = std.meta.declared_use(s, "discord.Config")?
-    let view_record_def: std.meta.Def = std.meta.declared_use(s, "discord.ViewRecord")?
-    let interaction_def: std.meta.Def = std.meta.declared_use(s, "discord.Interaction")?
-    let event_input_def: std.meta.Def = std.meta.declared_use(s, "discord.EventInput")?
-    let user_def: std.meta.Def = std.meta.declared_use(s, "discord.User")?
-    let message_def: std.meta.Def = std.meta.declared_use(s, "discord.Message")?
+    let attr_command: std.meta.Def = std.meta.declared_use(s, "discord_http.command")?
+    let attr_render: std.meta.Def = std.meta.declared_use(s, "discord_http.render")?
+    let attr_update: std.meta.Def = std.meta.declared_use(s, "discord_http.update")?
+    let attr_autocomplete: std.meta.Def = std.meta.declared_use(s, "discord_http.autocomplete")?
+    let attr_user_command: std.meta.Def = std.meta.declared_use(s, "discord_http.user_command")?
+    let attr_message_command: std.meta.Def = std.meta.declared_use(s, "discord_http.message_command")?
+    let view_def: std.meta.Def = std.meta.declared_use(s, "discord_http.View")?
+    let violation_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Violation")?
+    let view_outcome_def: std.meta.Def = std.meta.declared_use(s, "discord_http.ViewOutcome")?
+    let update_outcome_def: std.meta.Def = std.meta.declared_use(s, "discord_http.UpdateOutcome")?
+    let command_result_def: std.meta.Def = std.meta.declared_use(s, "discord_http.CommandResult")?
+    let autocomplete_result_def: std.meta.Def = std.meta.declared_use(s, "discord_http.AutocompleteResult")?
+    let view_load_def: std.meta.Def = std.meta.declared_use(s, "discord_http.ViewLoad")?
+    let preamble_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Preamble")?
+    let update_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Update")?
+    let config_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Config")?
+    let view_record_def: std.meta.Def = std.meta.declared_use(s, "discord_http.ViewRecord")?
+    let interaction_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Interaction")?
+    let event_input_def: std.meta.Def = std.meta.declared_use(s, "discord_http.EventInput")?
+    let user_def: std.meta.Def = std.meta.declared_use(s, "discord_http.User")?
+    let message_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Message")?
     let opt_def: std.meta.Def = std.meta.declared_use(s, "std.Option")?
     let vec_def: std.meta.Def = std.meta.declared_use(s, "std.Vec")?
     let http_app_def: std.meta.Def = std.meta.declared_use(s, "http.App")?
     let response_def: std.meta.Def = std.meta.declared_use(s, "http.Response")?
     let method_def: std.meta.Def = std.meta.declared_use(s, "http.Method")?
-    let session_def: std.meta.Def = std.meta.declared_use(s, "discord.Session")?
-    let store_def: std.meta.Def = std.meta.declared_use(s, "discord.Store")?
-    let rest_def: std.meta.Def = std.meta.declared_use(s, "discord.Rest")?
+    let session_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Session")?
+    let store_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Store")?
+    let rest_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Rest")?
     let clock_def: std.meta.Def = std.meta.declared_use(s, "std.sys.Clock")?
     let log_def: std.meta.Def = std.meta.declared_use(s, "std.Log")?
-    let background_def: std.meta.Def = std.meta.declared_use(s, "discord.Background")?
-    let background_job_def: std.meta.Def = std.meta.declared_use(s, "discord.BackgroundJob")?
-    let background_handler_def: std.meta.Def = std.meta.declared_use(s, "discord.BackgroundHandler")?
-    let scope_def: std.meta.Def = std.meta.declared_use(s, "discord.Scope")?
+    let background_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Background")?
+    let background_job_def: std.meta.Def = std.meta.declared_use(s, "discord_http.BackgroundJob")?
+    let background_handler_def: std.meta.Def = std.meta.declared_use(s, "discord_http.BackgroundHandler")?
+    let scope_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Scope")?
     let client_def: std.meta.Def = std.meta.declared_use(s, "http.Client")?
-    let fn_preamble: std.meta.Def = std.meta.declared_use(s, "discord.preamble")?
-    let fn_enter_context: std.meta.Def = std.meta.declared_use(s, "discord.enter_context")?
-    let fn_leave_context: std.meta.Def = std.meta.declared_use(s, "discord.leave_context")?
-    let fn_initial_response: std.meta.Def = std.meta.declared_use(s, "discord.initial_response")?
-    let fn_apply_render: std.meta.Def = std.meta.declared_use(s, "discord.apply_render")?
-    let fn_apply_deactivate: std.meta.Def = std.meta.declared_use(s, "discord.apply_deactivate")?
-    let fn_apply_modal: std.meta.Def = std.meta.declared_use(s, "discord.apply_modal")?
-    let fn_apply_reply: std.meta.Def = std.meta.declared_use(s, "discord.apply_reply")?
-    let fn_apply_followup: std.meta.Def = std.meta.declared_use(s, "discord.apply_followup")?
-    let fn_command_key: std.meta.Def = std.meta.declared_use(s, "discord.command_key")?
-    let fn_autocomplete_key: std.meta.Def = std.meta.declared_use(s, "discord.autocomplete_key")?
-    let fn_focused_text: std.meta.Def = std.meta.declared_use(s, "discord.command_focused_text")?
-    let fn_autocomplete_response: std.meta.Def = std.meta.declared_use(s, "discord.autocomplete_response")?
-    let fn_failed_response: std.meta.Def = std.meta.declared_use(s, "discord.failed_response")?
-    let fn_unknown_command_response: std.meta.Def = std.meta.declared_use(s, "discord.unknown_command_response")?
-    let fn_expired_response: std.meta.Def = std.meta.declared_use(s, "discord.expired_response")?
-    let fn_subcommand_options: std.meta.Def = std.meta.declared_use(s, "discord.subcommand_options")?
-    let fn_option_str: std.meta.Def = std.meta.declared_use(s, "discord.option_str")?
-    let fn_option_i64: std.meta.Def = std.meta.declared_use(s, "discord.option_i64")?
-    let fn_option_f64: std.meta.Def = std.meta.declared_use(s, "discord.option_f64")?
-    let fn_option_bool: std.meta.Def = std.meta.declared_use(s, "discord.option_bool")?
-    let fn_option_user: std.meta.Def = std.meta.declared_use(s, "discord.option_user")?
-    let fn_option_channel: std.meta.Def = std.meta.declared_use(s, "discord.option_channel")?
-    let fn_option_role: std.meta.Def = std.meta.declared_use(s, "discord.option_role")?
-    let fn_option_mentionable: std.meta.Def = std.meta.declared_use(s, "discord.option_mentionable")?
-    let fn_option_attachment: std.meta.Def = std.meta.declared_use(s, "discord.option_attachment")?
-    let fn_event_str: std.meta.Def = std.meta.declared_use(s, "discord.event_field_str")?
-    let fn_event_i64: std.meta.Def = std.meta.declared_use(s, "discord.event_field_i64")?
-    let fn_event_bool: std.meta.Def = std.meta.declared_use(s, "discord.event_field_bool")?
-    let fn_event_values: std.meta.Def = std.meta.declared_use(s, "discord.event_field_values")?
-    let fn_raw_event: std.meta.Def = std.meta.declared_use(s, "discord.raw_event")?
-    let fn_target_user: std.meta.Def = std.meta.declared_use(s, "discord.command_target_user")?
-    let fn_target_message: std.meta.Def = std.meta.declared_use(s, "discord.command_target_message")?
-    let fn_load_component: std.meta.Def = std.meta.declared_use(s, "discord.load_component")?
-    let fn_load_modal: std.meta.Def = std.meta.declared_use(s, "discord.load_modal")?
-    let fn_command_data: std.meta.Def = std.meta.declared_use(s, "discord.Interaction.command_data")?
-    let fn_autocomplete_data: std.meta.Def = std.meta.declared_use(s, "discord.Interaction.autocomplete_data")?
-    let fn_view_validate: std.meta.Def = std.meta.declared_use(s, "discord.View.validate")?
-    let fn_reply_pong: std.meta.Def = std.meta.declared_use(s, "discord.Reply.pong")?
-    let fn_reply_defer_message: std.meta.Def = std.meta.declared_use(s, "discord.Reply.defer_message")?
-    let fn_reply_to_response: std.meta.Def = std.meta.declared_use(s, "discord.Reply.to_response")?
+    let fn_preamble: std.meta.Def = std.meta.declared_use(s, "discord_http.preamble")?
+    let fn_enter_context: std.meta.Def = std.meta.declared_use(s, "discord_http.enter_context")?
+    let fn_leave_context: std.meta.Def = std.meta.declared_use(s, "discord_http.leave_context")?
+    let fn_initial_response: std.meta.Def = std.meta.declared_use(s, "discord_http.initial_response")?
+    let fn_apply_render: std.meta.Def = std.meta.declared_use(s, "discord_http.apply_render")?
+    let fn_apply_deactivate: std.meta.Def = std.meta.declared_use(s, "discord_http.apply_deactivate")?
+    let fn_apply_modal: std.meta.Def = std.meta.declared_use(s, "discord_http.apply_modal")?
+    let fn_apply_reply: std.meta.Def = std.meta.declared_use(s, "discord_http.apply_reply")?
+    let fn_apply_followup: std.meta.Def = std.meta.declared_use(s, "discord_http.apply_followup")?
+    let fn_command_key: std.meta.Def = std.meta.declared_use(s, "discord_http.command_key")?
+    let fn_autocomplete_key: std.meta.Def = std.meta.declared_use(s, "discord_http.autocomplete_key")?
+    let fn_focused_text: std.meta.Def = std.meta.declared_use(s, "discord_http.command_focused_text")?
+    let fn_autocomplete_response: std.meta.Def = std.meta.declared_use(s, "discord_http.autocomplete_response")?
+    let fn_failed_response: std.meta.Def = std.meta.declared_use(s, "discord_http.failed_response")?
+    let fn_unknown_command_response: std.meta.Def = std.meta.declared_use(s, "discord_http.unknown_command_response")?
+    let fn_expired_response: std.meta.Def = std.meta.declared_use(s, "discord_http.expired_response")?
+    let fn_subcommand_options: std.meta.Def = std.meta.declared_use(s, "discord_http.subcommand_options")?
+    let fn_option_str: std.meta.Def = std.meta.declared_use(s, "discord_http.option_str")?
+    let fn_option_i64: std.meta.Def = std.meta.declared_use(s, "discord_http.option_i64")?
+    let fn_option_f64: std.meta.Def = std.meta.declared_use(s, "discord_http.option_f64")?
+    let fn_option_bool: std.meta.Def = std.meta.declared_use(s, "discord_http.option_bool")?
+    let fn_option_user: std.meta.Def = std.meta.declared_use(s, "discord_http.option_user")?
+    let fn_option_channel: std.meta.Def = std.meta.declared_use(s, "discord_http.option_channel")?
+    let fn_option_role: std.meta.Def = std.meta.declared_use(s, "discord_http.option_role")?
+    let fn_option_mentionable: std.meta.Def = std.meta.declared_use(s, "discord_http.option_mentionable")?
+    let fn_option_attachment: std.meta.Def = std.meta.declared_use(s, "discord_http.option_attachment")?
+    let fn_event_str: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_str")?
+    let fn_event_i64: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_i64")?
+    let fn_event_bool: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_bool")?
+    let fn_event_values: std.meta.Def = std.meta.declared_use(s, "discord_http.event_field_values")?
+    let fn_raw_event: std.meta.Def = std.meta.declared_use(s, "discord_http.raw_event")?
+    let fn_target_user: std.meta.Def = std.meta.declared_use(s, "discord_http.command_target_user")?
+    let fn_target_message: std.meta.Def = std.meta.declared_use(s, "discord_http.command_target_message")?
+    let fn_load_component: std.meta.Def = std.meta.declared_use(s, "discord_http.load_component")?
+    let fn_load_modal: std.meta.Def = std.meta.declared_use(s, "discord_http.load_modal")?
+    let fn_command_data: std.meta.Def = std.meta.declared_use(s, "discord_http.Interaction.command_data")?
+    let fn_autocomplete_data: std.meta.Def = std.meta.declared_use(s, "discord_http.Interaction.autocomplete_data")?
+    let fn_view_validate: std.meta.Def = std.meta.declared_use(s, "discord_http.View.validate")?
+    let fn_reply_pong: std.meta.Def = std.meta.declared_use(s, "discord_http.Reply.pong")?
+    let fn_reply_defer_message: std.meta.Def = std.meta.declared_use(s, "discord_http.Reply.defer_message")?
+    let fn_reply_to_response: std.meta.Def = std.meta.declared_use(s, "discord_http.Reply.to_response")?
     let fn_response_text: std.meta.Def = std.meta.declared_use(s, "http.Response.text")?
     let fn_router_add: std.meta.Def = std.meta.declared_use(s, "http.RouterBuilder.add")?
     let fn_body_bytes: std.meta.Def = std.meta.declared_use(s, "http.Request.body_bytes")?
     let fn_from_utf8_lossy: std.meta.Def = std.meta.declared_use(s, "std.text.from_utf8_lossy")?
     let fn_log_error: std.meta.Def = std.meta.declared_use(s, "std.Log.error")?
-    let fn_sync: std.meta.Def = std.meta.declared_use(s, "discord.sync")?
-    let fn_background_decode: std.meta.Def = std.meta.declared_use(s, "discord.background_decode")?
-    let fn_background_render: std.meta.Def = std.meta.declared_use(s, "discord.background_render")?
-    let fn_background_deactivate: std.meta.Def = std.meta.declared_use(s, "discord.background_deactivate")?
-    let fn_background_fail: std.meta.Def = std.meta.declared_use(s, "discord.background_fail")?
-    let fn_background_unknown: std.meta.Def = std.meta.declared_use(s, "discord.background_unknown")?
-    let fn_background_unavailable_response: std.meta.Def = std.meta.declared_use(s, "discord.background_unavailable_response")?
+    let fn_sync: std.meta.Def = std.meta.declared_use(s, "discord_http.sync")?
+    let fn_background_decode: std.meta.Def = std.meta.declared_use(s, "discord_http.background_decode")?
+    let fn_background_render: std.meta.Def = std.meta.declared_use(s, "discord_http.background_render")?
+    let fn_background_deactivate: std.meta.Def = std.meta.declared_use(s, "discord_http.background_deactivate")?
+    let fn_background_fail: std.meta.Def = std.meta.declared_use(s, "discord_http.background_fail")?
+    let fn_background_unknown: std.meta.Def = std.meta.declared_use(s, "discord_http.background_unknown")?
+    let fn_background_unavailable_response: std.meta.Def = std.meta.declared_use(s, "discord_http.background_unavailable_response")?
     CommandDefs {
         attr_command,
         attr_render,
@@ -2450,7 +2450,7 @@ priv fn check_reserved_op_names(ops: Vec<std.meta.OpSig>) fails { std.meta.Refus
             || n == "is_background_command" || n == "background_ephemeral"
             || n == "Background" || n == "sync"
         {
-            fail refuse(n, "operation `${n}` collides with a generated `@derive(discord.Commands)` item")
+            fail refuse(n, "operation `${n}` collides with a generated `@derive(discord_http.Commands)` item")
         }
     }
 }
@@ -2544,7 +2544,7 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
         if markers.len() == 0u64 {
             fail refuse(
                 op.sig.name,
-                "operation `${op.sig.name}` needs one of @discord.command, @discord.render, @discord.update, @discord.autocomplete, @discord.user_command, @discord.message_command",
+                "operation `${op.sig.name}` needs one of @discord_http.command, @discord_http.render, @discord_http.update, @discord_http.autocomplete, @discord_http.user_command, @discord_http.message_command",
             )
         }
         if markers.len() > 1u64 {
@@ -2553,12 +2553,12 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
         let marker: str = markers[0].clone()
         if marker == "render" {
             if render_op is .Some { .. } {
-                fail refuse(op.sig.name, "a service may declare only one @discord.render method")
+                fail refuse(op.sig.name, "a service may declare only one @discord_http.render method")
             }
             render_op = .Some(op.clone())
         } else if marker == "update" {
             if update_op is .Some { .. } {
-                fail refuse(op.sig.name, "a service may declare only one @discord.update method")
+                fail refuse(op.sig.name, "a service may declare only one @discord_http.update method")
             }
             update_op = .Some(op.clone())
         } else if marker == "autocomplete" {
@@ -2576,33 +2576,33 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
 
     let render: std.meta.OpSig = match render_op {
         .Some(op) => op.clone(),
-        .None => fail refuse("", "Commands needs one @discord.render method `fn view(state: S) -> discord.View`"),
+        .None => fail refuse("", "Commands needs one @discord_http.render method `fn view(state: S) -> discord_http.View`"),
     }
     let update_sig: std.meta.OpSig = match update_op {
         .Some(op) => op.clone(),
-        .None => fail refuse("", "Commands needs one @discord.update method `fn update(state: S, event: E) -> discord.Update<S>`"),
+        .None => fail refuse("", "Commands needs one @discord_http.update method `fn update(state: S, event: E) -> discord_http.Update<S>`"),
     }
     for op in autocomplete_ops.clone() {
         check_autocomplete_op(s, op)?
     }
     if render.sig.params.len() != 1u64 {
-        fail refuse(render.sig.name, "@discord.render takes one state parameter: `fn view(state: S) -> discord.View`")
+        fail refuse(render.sig.name, "@discord_http.render takes one state parameter: `fn view(state: S) -> discord_http.View`")
     }
-    if !is_named_path(s, render.sig.return_type, "discord.View") {
-        fail refuse(render.sig.name, "@discord.render returns `discord.View`")
+    if !is_named_path(s, render.sig.return_type, "discord_http.View") {
+        fail refuse(render.sig.name, "@discord_http.render returns `discord_http.View`")
     }
     let state_ty: std.meta.Ty = render.sig.params[0].ty;
     if update_sig.sig.params.len() != 2u64 {
-        fail refuse(update_sig.sig.name, "@discord.update takes two parameters: `(state: S, event: E)`")
+        fail refuse(update_sig.sig.name, "@discord_http.update takes two parameters: `(state: S, event: E)`")
     }
     if !same_type(s, update_sig.sig.params[0].ty, state_ty) {
         fail refuse(
             update_sig.sig.name,
-            "@discord.update's first parameter must be the state type `${type_label(s, state_ty)}`",
+            "@discord_http.update's first parameter must be the state type `${type_label(s, state_ty)}`",
         )
     }
-    if !is_named_path(s, update_sig.sig.return_type, "discord.Update") {
-        fail refuse(update_sig.sig.name, "@discord.update returns `discord.Update<S>`")
+    if !is_named_path(s, update_sig.sig.return_type, "discord_http.Update") {
+        fail refuse(update_sig.sig.name, "@discord_http.update returns `discord_http.Update<S>`")
     }
     let event_ty: std.meta.Ty = update_sig.sig.params[1].ty;
     let ev: EventSpec = build_event_spec(s, event_ty)?
@@ -2682,7 +2682,7 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
 /// See the module documentation for accepted attributes, option type mapping and generated
 /// items. Refuses unsupported option types, invalid names/descriptions, too many options or
 /// choices, required options after optional ones, duplicate option/command names, a missing
-/// `@discord.render` or `@discord.update`, and invalid autocomplete signatures.
+/// `@discord_http.render` or `@discord_http.update`, and invalid autocomplete signatures.
 pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
         build_commands_plan(s)?
@@ -2691,7 +2691,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
     }
 }
 
-/// Derives the reactive runtime for a `service` (`@derive(discord.Commands)`).
+/// Derives the reactive runtime for a `service` (`@derive(discord_http.Commands)`).
 @deriver(
     derive_commands,
     attr_owner: option.Option,

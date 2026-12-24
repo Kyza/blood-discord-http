@@ -1,5 +1,5 @@
 /// Ambient, request-scoped interaction context.
-namespace discord
+namespace discord_http
 
 /// The current interaction flattened for handlers.
 pub struct Context {

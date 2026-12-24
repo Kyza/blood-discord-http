@@ -11,9 +11,10 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   - `~/Documents/GitHub` does not exist on this box; `~/Projects` is where the git repos live.
 - Library name: Blood package `discord_http` (repo `blood-discord-http`), named after Discord's
   "HTTP Interactions" mode (`BOT_HTTP_INTERACTIONS` user flag, `developers/platform/interactions.mdx`
-  `## HTTP Interactions`). The code namespace stays `discord` (verified: package name and
-  namespace are independent in Blood; package `foo_bar` with `namespace foo` was called from a
-  consumer as `foo.hi()`).
+  `## HTTP Interactions`). The code namespace is `discord_http`, matching the package name: a
+  fetched external Blood package's public items must be declared in a namespace matching the
+  package name (a package `discord_http` declaring public items in `namespace discord` is
+  rejected by `blood check` in a consumer).
 - `workspace.blood` members:
   - `discord/` — the library package `discord_http` (core models, Ed25519, reactive runtime,
     View/Components V2 builders, Store, testkit, native `pkg/http` adapter, Workers wasm adapter).
@@ -142,19 +143,19 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 - Background work:
   - `http.App` layer can declare `needs { std.tasks.Tasks }`; a `scope` inside `handle` joins
     before `handle` returns. Background work must fork in a `scope` outside the request (in
-    `discord.serve`), not inside the handler's scope.
-  - Implemented as `discord.Background` (`discord/background.blood`): `submit(BackgroundJob) ->
+    `discord_http.serve`), not inside the handler's scope.
+  - Implemented as `discord_http.Background` (`discord/background.blood`): `submit(BackgroundJob) ->
     bool` (non-blocking, false when full or closed), `take() -> BackgroundJob fails {
     BackgroundClosed }` (blocks, wakes on close), `close()`. `Background.Memory` is a bounded
     `std.sync.Channel<BackgroundJob>` (`DEFAULT_BACKGROUND_CAPACITY = 256`), safe across
     `PoolTasks` forks, torn down with `defer` draining the linear channel. `BackgroundJob {
     interaction_json }` carries the raw interaction request body. `BackgroundHandler.run(job)` is
     implemented by the generated `{T}.Background` layer. `DEFAULT_BACKGROUND_WORKERS = 4`.
-  - `discord.serve` / `discord.serve_with` (`discord/serve.blood`) open a `scope`, fork one
+  - `discord_http.serve` / `discord_http.serve_with` (`discord/serve.blood`) open a `scope`, fork one
     worker per configured worker running `Background.take()` -> `BackgroundHandler.run(job)`
     (break on `BackgroundClosed`), `defer` closes the queue and joins every worker, then runs
     `http.serve_with`. `serve_with` takes `ServeOptions { addr, workers, drain_ms, sync }`;
-    `ServeOptions.sync: Option<SyncOptions { config, manifest_json, scope }>` runs `discord.sync`
+    `ServeOptions.sync: Option<SyncOptions { config, manifest_json, scope }>` runs `discord_http.sync`
     before serving, logging a failure without aborting.
   - `PoolTasks` needs `.Scheduler` capability on external deps; on wasm32 `Tasks.width() == 1`
     and `PoolTasks` runs inline. Worker-visible services holding state should be `shareable` with
@@ -172,7 +173,7 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   - Report: `discord-research/blood-bg-probe.md`.
 - View/memo probes: `memo<K>(key: K, build: () -> Vec<u64>)` accepts `{ => ... }` closure
   literals capturing locals; `std.sync.Mutex<Map<str, Vec<u64>>>` works in a layer;
-  `fn button<E: Event>(label: str, event: E)` works with enum values; `@derive(discord.Event)`
+  `fn button<E: Event>(label: str, event: E)` works with enum values; `@derive(discord_http.Event)`
   with one method (`fn id(a: Self) -> str` — named `Self` parameter required) works on a user
   enum using `outputs: ["default"]` and `Item.Impl`; `@derive(std.Json)` enum shape: unit
   variant -> `"Inc"`, payload variant -> `{"Pick":{"values":["a","b"]}}`, `Option.None` ->
@@ -201,11 +202,11 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
     by Wrangler, `ctx.waitUntil()` extends work up to 30 s after response; Free 100,000 req/day,
     10 ms CPU/request, 128 MB; Paid 30 s CPU default (5 min max), 10,000 subrequests.
   - Report: `discord-research/blood-workers-probe.md`.
-- Ambient context: mechanism = `discord.Session` service (`current()`, `enter(move ctx)`,
-  `leave()`) + `discord.context()` free function. `discord.Session.Jobs` is a root-provided layer
+- Ambient context: mechanism = `discord_http.Session` service (`current()`, `enter(move ctx)`,
+  `leave()`) + `discord_http.context()` free function. `discord_http.Session.Jobs` is a root-provided layer
   holding a `std.sync.Mutex<std.Map<u64, Context>>` keyed by `std.tasks.job_id()`; the generated
   `App` layer calls `Session.enter(move ctx)` and `defer Session.leave()` around the dispatch, and
-  user implementation layers are root-provided with `needs { discord.Session }`.
+  user implementation layers are root-provided with `needs { discord_http.Session }`.
   - Blood resolves a layer's needs only against providers below its slot
     (`compiler/check/service.blood:37` `provider_index`, `:355` `service_evidence_via`), so a
     nested `provide` cannot rebind a root-provided user layer; `Session.Jobs` avoids rebinding.
@@ -223,69 +224,69 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 
 ### Types
 
-- `discord.PublicKey` — parse hex; `verify(signature_hex, timestamp, body) -> bool`.
-- `discord.Interaction` — typed decode of the Interaction object (id, application_id, type,
+- `discord_http.PublicKey` — parse hex; `verify(signature_hex, timestamp, body) -> bool`.
+- `discord_http.Interaction` — typed decode of the Interaction object (id, application_id, type,
   token, data, guild_id, channel_id, member, user, message, locale, guild_locale,
   app_permissions, context, authorizing_integration_owners, attachment_size_limit,
   entitlements). Unknown fields ignored. Data variants: `Command`, `Component`, `ModalSubmit`,
   `Autocomplete` (plus resolved data).
-- `discord.Context` — request-scoped view of the current interaction: interaction_id,
+- `discord_http.Context` — request-scoped view of the current interaction: interaction_id,
   application_id, user/member, guild_id, channel_id, message_id, locale, guild_locale,
-  app_permissions, raw `discord.Interaction`. Read via `discord.context()` (needs
-  `discord.Session`).
-- `discord.Session` — service: `fn current() -> discord.Context`.
-- `discord.Reply` / `discord.InteractionResponse` — `{type, data}` covering PONG 1, message 4,
+  app_permissions, raw `discord_http.Interaction`. Read via `discord_http.context()` (needs
+  `discord_http.Session`).
+- `discord_http.Session` — service: `fn current() -> discord_http.Context`.
+- `discord_http.Reply` / `discord_http.InteractionResponse` — `{type, data}` covering PONG 1, message 4,
   defer message 5, defer update 6, update message 7, autocomplete 8, modal 9. Reply helpers
-  like `discord.Reply.text("...")`, `.ephemeral()`, `.modal(...)`, `.choices([...])`.
-- `discord.View` — Components V2 builder. Components: Action Row, Button, String Select, User
+  like `discord_http.Reply.text("...")`, `.ephemeral()`, `.modal(...)`, `.choices([...])`.
+- `discord_http.View` — Components V2 builder. Components: Action Row, Button, String Select, User
   Select, Role Select, Mentionable Select, Channel Select, Section, Text Display, Thumbnail,
   Media Gallery, File, Separator, Container, Collapsible, Overflow Menu, Menu Action Item.
   Modal components: Label, Text Input, String Select, User/Role/Mentionable/Channel Select,
   File Upload, Radio Group, Checkbox Group, Checkbox, Color Picker.
   - Every interactive component takes a typed event value.
   - `view.memo(key, { => subview })` caches rendered components by key.
-  - `discord.raw_component(json: str)` escape hatch.
-  - `view.validate() -> Vec<discord.Violation>`.
-  - `discord.RawEvent { custom_id, component_type, values, resolved_json }`.
-- `discord.Update<S>` — effects returned by `update` (and command methods where accepted):
+  - `discord_http.raw_component(json: str)` escape hatch.
+  - `view.validate() -> Vec<discord_http.Violation>`.
+  - `discord_http.RawEvent { custom_id, component_type, values, resolved_json }`.
+- `discord_http.Update<S>` — effects returned by `update` (and command methods where accepted):
   - `Render { state: S }` — re-render the view (update message or initial reply).
-  - `OpenModal { state: S, modal: discord.Modal }` — respond type 9.
-  - `Reply { state: S, reply: discord.Reply }` — respond with an additional/new message
+  - `OpenModal { state: S, modal: discord_http.Modal }` — respond type 9.
+  - `Reply { state: S, reply: discord_http.Reply }` — respond with an additional/new message
     (optionally ephemeral).
-  - `Followup { state: S, message: discord.Message }` — send a followup via the interaction token.
+  - `Followup { state: S, message: discord_http.Message }` — send a followup via the interaction token.
   - `Deactivate { state: S }` — re-render with all interactive components disabled, then drop the
     view state.
-- `discord.Store` — service: `load(key) -> Option<str>`, `save(key, value, ttl_ns)`,
+- `discord_http.Store` — service: `load(key) -> Option<str>`, `save(key, value, ttl_ns)`,
   `delete(key)`. Record stores serialized state, memo keys/cache, last rendered hash, expiry,
   message id, channel id. Layers:
-  - `discord.Store.Memory` — native default (in-process).
-  - `discord.Store.Kv` — Cloudflare Workers KV (glue does the async KV calls around wasm).
-  - `discord.Store.DurableObject` — Cloudflare Durable Object (SQLite-backed, one serialized
+  - `discord_http.Store.Memory` — native default (in-process).
+  - `discord_http.Store.Kv` — Cloudflare Workers KV (glue does the async KV calls around wasm).
+  - `discord_http.Store.DurableObject` — Cloudflare Durable Object (SQLite-backed, one serialized
     actor; recommended for stateful views on Workers).
   - App-owned layer: any Blood implementation of the service (e.g. SQLite, Postgres).
   - TTL: configurable, default 1 hour idle. Native uses a per-key Mutex for load/update/save;
     Durable Object serializes; KV is last-write-wins.
-- `discord.Config` — public key (hex), application id, bot token, endpoint path (default `/`),
-  view TTL, strings. Sync settings moved to `discord.ServeOptions.sync` (`SyncOptions { config,
+- `discord_http.Config` — public key (hex), application id, bot token, endpoint path (default `/`),
+  view TTL, strings. Sync settings moved to `discord_http.ServeOptions.sync` (`SyncOptions { config,
   manifest_json, scope }`).
-- `discord.Strings` — every library-generated string, default English, overridable (for a
+- `discord_http.Strings` — every library-generated string, default English, overridable (for a
   localization library). Includes expired-click text, handler failure text, unknown command,
   view violation, etc.
-- `discord.BackgroundJob { interaction_json }` — one queued background command (the raw
+- `discord_http.BackgroundJob { interaction_json }` — one queued background command (the raw
   interaction request body).
-- `discord.BackgroundClosed {}` — failure of `Background.take` once the queue is closed and
+- `discord_http.BackgroundClosed {}` — failure of `Background.take` once the queue is closed and
   drained.
-- `discord.Background` — service: `submit(job: BackgroundJob) -> bool`, `take() ->
-  BackgroundJob fails { BackgroundClosed }`, `close()`. `discord.Background.Memory` is the
-  bounded in-process `Channel` layer; `discord.DEFAULT_BACKGROUND_WORKERS = 4`, `discord.
+- `discord_http.Background` — service: `submit(job: BackgroundJob) -> bool`, `take() ->
+  BackgroundJob fails { BackgroundClosed }`, `close()`. `discord_http.Background.Memory` is the
+  bounded in-process `Channel` layer; `discord_http.DEFAULT_BACKGROUND_WORKERS = 4`, `discord_http.
   DEFAULT_BACKGROUND_CAPACITY = 256`.
-- `discord.BackgroundHandler` — service: `run(job: BackgroundJob)`; implemented by the generated
+- `discord_http.BackgroundHandler` — service: `run(job: BackgroundJob)`; implemented by the generated
   `{T}.Background` layer.
-- `discord.Scope { Global, Guild { id } }` — command registration scope. `discord.BOT_USER_AGENT
-  = "DiscordBot (https://github.com/kyza/blood-discord-http, 0.1.0)"`. `discord.sync(config,
+- `discord_http.Scope { Global, Guild { id } }` — command registration scope. `discord_http.BOT_USER_AGENT
+  = "DiscordBot (https://github.com/kyza/blood-discord-http, 0.1.0)"`. `discord_http.sync(config,
   manifest_json, scope) -> bool needs { http.Client }`.
-- `discord.SyncOptions { config, manifest_json, scope }`, `discord.ServeOptions { addr, workers,
-  drain_ms, sync }`, `discord.serve(port)`, `discord.serve_with(port, options)`.
+- `discord_http.SyncOptions { config, manifest_json, scope }`, `discord_http.ServeOptions { addr, workers,
+  drain_ms, sync }`, `discord_http.serve(port)`, `discord_http.serve_with(port, options)`.
 
 ### Localization (compile-time where possible)
 
@@ -309,66 +310,67 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   (`std/meta.blood:262`), not bodies, and the rendered text depends on runtime state and
   interpolated values. Discord limit checks on the rendered view (40 components, 4000 chars
   total Text Display, button label 80, Label 45, etc.) stay in runtime
-  `discord.View.validate()`, which is also callable from tests.
+  `discord_http.View.validate()`, which is also callable from tests.
 - Static strings and templates CAN be length-checked at compile time by the
   localization library with const `assert`s over its catalogs (e.g. every locale's string for a
   key <= a per-key max length), using the same Discord limits.
-- Integration hooks in the Discord library: `discord.Context.locale` and `guild_locale` from the
-  interaction payload; `discord.Strings` as plain data that can be built from a `const`;
+- Integration hooks in the Discord library: `discord_http.Context.locale` and `guild_locale` from the
+  interaction payload; `discord_http.Strings` as plain data that can be built from a `const`;
   optional per-locale manifest functions (`name_localizations`, `description_localizations`).
 
-### Derive: `@derive(discord.Commands)` on a `service`
+### Derive: `@derive(discord_http.Commands)` on a `service`
 
 ```blood
-@derive(discord.Commands)
+@derive(discord_http.Commands)
 pub service CounterUi {
-    @discord.command(description: "Start a counter")
+    @discord_http.command(description: "Start a counter")
     fn counter(start: i64) -> Counter
 
-    @discord.command(description: "Fix embeds", background: true)
+    @discord_http.command(description: "Fix embeds", background: true)
     fn fix(url: str) -> Counter
 
-    @discord.command(description: "Weather")
-    fn weather(@Option(description: "City", autocomplete: city) city: str) -> Counter
+    @discord_http.command(description: "Weather")
+    fn weather(@discord_http.option.Option(description: "City", autocomplete: "city") city: str) -> Counter
 
-    @discord.autocomplete
-    fn city(query: str) -> Vec<discord.Choice>
+    @discord_http.autocomplete
+    fn city(query: str) -> Vec<discord_http.Choice>
 
-    @discord.user_command
-    fn inspect(target: discord.User) -> discord.Update<Counter>
+    @discord_http.user_command
+    fn inspect(target: discord_http.User) -> discord_http.Update<Counter>
 
-    @discord.message_command
-    fn quote(target: discord.Message) -> discord.Update<Counter>
+    @discord_http.message_command
+    fn quote(target: discord_http.Message) -> discord_http.Update<Counter>
 
-    @discord.view
-    fn view(state: Counter) -> discord.View
+    @discord_http.render
+    fn view(state: Counter) -> discord_http.View
 
-    @discord.update
-    fn update(state: Counter, event: CounterEvent) -> discord.Update<Counter>
+    @discord_http.update
+    fn update(state: Counter, event: CounterEvent) -> discord_http.Update<Counter>
 }
 ```
 
 Implementation layer:
 
 ```blood
-layer CounterLive: CounterUi needs { discord.Session } {
+layer CounterLive: CounterUi needs { discord_http.Session } {
     ...
 }
 ```
 
 - Parameter type mapping: `str` -> STRING, `i64` -> INTEGER, `f64` -> NUMBER, `bool` -> BOOLEAN,
-  `discord.User` -> USER, `discord.Channel` -> CHANNEL, `discord.Role` -> ROLE,
-  `discord.Mentionable` -> MENTIONABLE, `discord.Attachment` -> ATTACHMENT.
+  `discord_http.User` -> USER, `discord_http.Channel` -> CHANNEL, `discord_http.Role` -> ROLE,
+  `discord_http.Mentionable` -> MENTIONABLE, `discord_http.Attachment` -> ATTACHMENT.
   `Option<T>` -> optional (`required: false`, default `None`).
   An enum parameter becomes choices.
-- Metadata attributes: `@Option(description: ..., min: ..., max: ..., min_length: ...,
-  max_length: ..., autocomplete: ...)` on params; `@discord.command(description: ..., name: ...,
-  group: ...)` on methods (plus `background`, `ephemeral` flags).
+- Metadata attributes: `@discord_http.option.Option(description: ..., min: ..., max: ...,
+  min_length: ..., max_length: ..., autocomplete: ...)` on params;
+  `@discord_http.command(description: ..., name: ..., group: ...)` on methods (plus `background`,
+  `ephemeral` flags).
 - Subcommands/subcommand groups via `group`/name.
-- `@discord.autocomplete fn city(query: str) -> Vec<discord.Choice>` linked from an option by
-  `@Option(autocomplete: city)`. Autocomplete sends type 8 with at most 25 choices.
-- Context menus: `@discord.user_command fn inspect(target: discord.User) -> ...` and
-  `@discord.message_command fn quote(target: discord.Message) -> ...`.
+- `@discord_http.autocomplete fn city(query: str) -> Vec<discord_http.Choice>` linked from an option by
+  `@discord_http.option.Option(autocomplete: "city")`. Autocomplete sends type 8 with at most 25 choices.
+- Context menus: `@discord_http.user_command fn inspect(target: discord_http.User) -> ...` and
+  `@discord_http.message_command fn quote(target: discord_http.Message) -> ...`.
 - Commands return the initial `State` (the runtime renders `view(state)`); `Update<State>` is
   also accepted.
 - Deriver validates the manifest at compile time with `std.meta.Refused` -> compile error:
@@ -376,25 +378,25 @@ layer CounterLive: CounterUi needs { discord.Session } {
   supported param types, duplicate names. (The compiler does not validate op attribute keys, so
   the deriver does.)
 - Generated items (in `{T}` namespace): `{T}.manifest() -> str` (registration JSON),
-  `{T}.view_of(state) -> discord.View`, `{T}.validate(state) -> Vec<discord.Violation>`,
+  `{T}.view_of(state) -> discord_http.View`, `{T}.validate(state) -> Vec<discord_http.Violation>`,
   `{T}.view_outcome(state)`, `{T}.invoke_update(state, event)`, `{T}.decode_event(code, input)`,
   `{T}.dispatch_command(interaction)`, `{T}.dispatch_autocomplete(interaction)`,
   `{T}.apply_update(...)`, `{T}.route(interaction, config)`,
   `{T}.is_background_command(interaction) -> bool` (match on the command key),
   `{T}.background_ephemeral(interaction) -> bool` (matches a `background: true, ephemeral: true`
-  command), `{T}.sync(config, scope) -> bool` (`discord.sync(config, {T}.manifest(), scope)`),
-  `layer {T}.Background(move config: discord.Config): discord.BackgroundHandler needs { {T},
-  discord.Session, discord.Store, discord.Rest, std.sys.Clock, std.Log }`, and
-  `layer {T}.App(move config: discord.Config): http.App needs { {T}, discord.Session,
-  discord.Store, discord.Rest, discord.Background, std.sys.Clock, std.Log }`.
+  command), `{T}.sync(config, scope) -> bool` (`discord_http.sync(config, {T}.manifest(), scope)`),
+  `layer {T}.Background(move config: discord_http.Config): discord_http.BackgroundHandler needs { {T},
+  discord_http.Session, discord_http.Store, discord_http.Rest, std.sys.Clock, std.Log }`, and
+  `layer {T}.App(move config: discord_http.Config): http.App needs { {T}, discord_http.Session,
+  discord_http.Store, discord_http.Rest, discord_http.Background, std.sys.Clock, std.Log }`.
 - `background: true` on a command: `{T}.App`'s handler submits `BackgroundJob { interaction_json:
-  raw body }` to `discord.Background` and immediately answers type 5 (`DEFERRED_CHANNEL_MESSAGE_
+  raw body }` to `discord_http.Background` and immediately answers type 5 (`DEFERRED_CHANNEL_MESSAGE_
   WITH_SOURCE`, with `EPHEMERAL` only when the command has `ephemeral: true`); if the queue is
   full or closed it answers ephemeral `config.strings.failed`. `{T}.Background.run(job)` decodes
-  the Interaction, enters/leaves `discord.Session`, dispatches the command method (typed options
+  the Interaction, enters/leaves `discord_http.Session`, dispatches the command method (typed options
   as usual), renders `{T}.view_outcome(state)` for `State`/`Update.Render` (or
   `Update.Deactivate`), validates with `interaction.id` as view key, saves the view record, and
-  calls `discord.Rest.edit_original(config.application_id, interaction.token, payload_json)` with
+  calls `discord_http.Rest.edit_original(config.application_id, interaction.token, payload_json)` with
   `{"flags":32768,"components":[...]}` (IS_COMPONENTS_V2 only — edit-original accepts only
   SUPPRESS_EMBEDS and IS_COMPONENTS_V2, never EPHEMERAL). Handler failure or failed view edits
   with `config.strings.failed`; invalid view logs violations and edits with
@@ -403,23 +405,23 @@ layer CounterLive: CounterUi needs { discord.Session } {
   `.Reply` and `.Followup` from a background command are treated as failures (logged and edited
   with `config.strings.failed`).
 - Functions are pure: `view(state)`, `update(state, event)`; the current interaction is read via
-  `discord.context()` (the generated App layer provides `discord.Session` around every call).
+  `discord_http.context()` (the generated App layer provides `discord_http.Session` around every call).
 
 ### Custom id and view identity
 
 - View key = the originating interaction's snowflake id (unique; no random needed).
 - `custom_id = "{view_key}:{event_code}"`; total <= 100 chars or `Violation.CustomIdTooLong`.
-- Event code comes from `@derive(discord.Event)` on the user's closed `Event` enum (variant
+- Event code comes from `@derive(discord_http.Event)` on the user's closed `Event` enum (variant
   name; payload fields filled from interaction data on decode: select `values`; modal fields
   matched by input `custom_id` to variant field names). Unknown component types / raw escape:
-  `discord.RawEvent { custom_id, component_type, values, resolved_json }` matchable in the
+  `discord_http.RawEvent { custom_id, component_type, values, resolved_json }` matchable in the
   user's Event enum.
 - State is stored under the view key. On a component interaction: parse view key from
   `custom_id`, load state, decode event, call `update`, save state, render, diff, respond.
 
 ### Render loop, memo and diff
 
-1. `view(state)` builds a `discord.View`; `view.memo(key, { => subview })` skips `subview` when
+1. `view(state)` builds a `discord_http.View`; `view.memo(key, { => subview })` skips `subview` when
    the JSON-encoded key equals the cached key for that memo slot (key hash via
    `std.json.encode` + `std.hash.blake3`); cached components come from the view record.
 2. `view.validate()` checks all Discord limits; violations are never sent.
@@ -433,13 +435,13 @@ layer CounterLive: CounterUi needs { discord.Session } {
 ### Lifecycle, expiry and failures
 
 - TTL: idle expiry (configurable, default 1 hour). On an expired click: send the configurable
-  expired response (default ephemeral `discord.Strings.expired`, e.g. "This interaction
+  expired response (default ephemeral `discord_http.Strings.expired`, e.g. "This interaction
   expired.") and, as a safeguard, disable all interactive components on that message with the
   bot token (`PATCH /channels/{channel.id}/messages/{message.id}`), using the components in
   `interaction.message`; ephemeral messages cannot be edited by bot token after the 15-minute
   interaction token expires, so that safeguard applies to public messages.
 - `Update.Deactivate`: re-render with every interactive component disabled, drop state.
-- Handler failure (Blood `fails E`): ephemeral notice (default `discord.Strings.failed`),
+- Handler failure (Blood `fails E`): ephemeral notice (default `discord_http.Strings.failed`),
   server-side log with details, always acknowledge Discord.
 - Background command failure: the deferred reply (type 5) is already sent, so the worker edits
   the original response with `config.strings.failed` (and `"flags":64` when the command was
@@ -453,28 +455,28 @@ layer CounterLive: CounterUi needs { discord.Session } {
 
 ### Command sync
 
-- Implemented as `discord.sync(config, manifest_json, scope)` in `discord/sync.blood`: `PUT
+- Implemented as `discord_http.sync(config, manifest_json, scope)` in `discord/sync.blood`: `PUT
   /applications/{application.id}/commands` (`Scope.Global`) or
   `PUT /applications/{application.id}/guilds/{guild.id}/commands` (`Scope.Guild { id }`) with
   the compile-time manifest JSON (all command types, because bulk overwrite replaces all types),
   headers `Authorization: Bot {bot_token}`, `User-Agent: {BOT_USER_AGENT}` and `Content-Type:
   application/json`. Returns `true` on 2xx, `false` on transport error, invalid header or
   non-2xx. Generated `{T}.sync(config, scope)` wraps `{T}.manifest()`.
-- Explicit `discord.sync(...)`; `discord.serve_with(port, ServeOptions { sync: Some(SyncOptions
-  { ... }) })` runs it before serving (logging on failure and continuing); `discord.serve` and
+- Explicit `discord_http.sync(...)`; `discord_http.serve_with(port, ServeOptions { sync: Some(SyncOptions
+  { ... }) })` runs it before serving (logging on failure and continuing); `discord_http.serve` and
   the default `ServeOptions` do no automatic sync.
-- Blood refuses `Copy` on `discord.Scope` because its `Guild { id: str }` field holds text
+- Blood refuses `Copy` on `discord_http.Scope` because its `Guild { id: str }` field holds text
   (`invalid_copy`); `Scope` derives `std.Eq` and `std.Show` only.
 - Example bot syncs a guild in dev (instant), global in production.
 
 ### Native adapter (`pkg/http`)
 
-- `discord.serve(port)` (`discord/serve.blood`) serves `http.App` on `127.0.0.1:port` with
-  `DEFAULT_BACKGROUND_WORKERS = 4` workers, `drain_ms = 5000`, no sync. `discord.serve_with(port,
+- `discord_http.serve(port)` (`discord/serve.blood`) serves `http.App` on `127.0.0.1:port` with
+  `DEFAULT_BACKGROUND_WORKERS = 4` workers, `drain_ms = 5000`, no sync. `discord_http.serve_with(port,
   ServeOptions { addr, workers, drain_ms, sync })` adds explicit options: `addr` (default
   `http.LOOPBACK`), `workers` (default `DEFAULT_BACKGROUND_WORKERS`), `drain_ms` (default 5000),
   `sync` (`Option.None` default; `Some(SyncOptions { config, manifest_json, scope })` runs
-  `discord.sync` first).
+  `discord_http.sync` first).
 - `serve` / `serve_with` open a `scope`, fork `workers` tasks running `Background.take()` ->
   `BackgroundHandler.run(job)` (exit on `BackgroundClosed`), `defer` `Background.close()` and join
   every worker, then call `http.serve_with(port, http.ServeOptions { addr, drain_ms }, |_|
@@ -483,15 +485,15 @@ layer CounterLive: CounterUi needs { discord.Session } {
   OS thread task. Worker state must live in `Atomic`/`Mutex`/`Shared`.
 - Generated `layer {T}.App: http.App` registers `POST {endpoint_path}`; verifies signature,
   handles PING, decodes the interaction, and answers `background: true` commands with type 5
-  while submitting the raw body to `discord.Background` (see above).
+  while submitting the raw body to `discord_http.Background` (see above).
 - Raise `http.Config.max_body` for interaction payloads (default 1 MiB).
-- `discord.Store.Memory` by default; app can provide another store layer.
+- `discord_http.Store.Memory` by default; app can provide another store layer.
 - Optional `BodyPlan.Worker` offload for the interactions route so the reactor thread never runs
   handler code (requires `http.WorkerPool` + `WorkerLane.FromPool`, native only).
 
 ### Cloudflare Workers adapter (wasm32-unknown-unknown)
 
-- Blood package `discord` compiles to wasm32-unknown-unknown (`--emit cdylib`).
+- Blood package `discord_http` compiles to wasm32-unknown-unknown (`--emit cdylib`).
 - Export ABI (from `blood-workers-probe.md`):
   `@export("handle") pub fn handle(headers: [u8], body: [u8], mut out: [u8]) -> u32`
   (bytes written, or needed size), plus a background entry export.
@@ -510,10 +512,10 @@ layer CounterLive: CounterUi needs { discord.Session } {
   - Workers CPU limits: Free 10 ms/request, Paid 30 s default (5 min max); `waitUntil` up to
     30 s.
 - Settled adapter shape (`examples/counter_workers`):
-  - Library seam `discord.HostCalls` (`discord/host.blood`): `now_ns`, `store_put`,
-    `store_delete`, `rest_request`, `background_submit`. Library layers `discord.HostClock`,
-    `discord.Store.Host(move preloaded: Option<str>)`, `discord.Rest.Host` and
-    `discord.Background.Host` depend on it. The example declares `shareable extern service Host`
+  - Library seam `discord_http.HostCalls` (`discord/host.blood`): `now_ns`, `store_put`,
+    `store_delete`, `rest_request`, `background_submit`. Library layers `discord_http.HostClock`,
+    `discord_http.Store.Host(move preloaded: Option<str>)`, `discord_http.Rest.Host` and
+    `discord_http.Background.Host` depend on it. The example declares `shareable extern service Host`
     with the five wasm imports and implements the seam with `HostBridge`.
   - Exports: `handle(headers, body, preloaded, mut out) -> u32` and
     `handle_background(interaction_json, mut out) -> u32`; out-buffer envelope = `u16 LE status`
@@ -532,14 +534,14 @@ layer CounterLive: CounterUi needs { discord.Session } {
 - A button opening a modal (rename), modal submit updates the view.
 - `/weather city` with autocomplete (`city`), showing the selected city.
 - `/slow url` with `background: true` — deferred response, then edits the original when done.
-- Uses `discord.testkit` for unit tests of command dispatch and view validation.
+- Uses `discord_http.testkit` for unit tests of command dispatch and view validation.
 
 ## Tests and proof of limits
 
-- `discord.View.validate()` is the single implementation of Discord's limits, used by the
+- `discord_http.View.validate()` is the single implementation of Discord's limits, used by the
   runtime before every send and by tests.
 - Generated helpers per service: `{T}.view_of(state)` and `{T}.validate(state)`.
-- `discord.testkit`: build signed interaction payloads (slash, component, modal submit,
+- `discord_http.testkit`: build signed interaction payloads (slash, component, modal submit,
   autocomplete, context menu) with a test key; dispatch through the real `App` layer via
   `http.call` / `TestReq` without a socket; helpers to read the JSON response and assert the
   reply type and components.

@@ -1,5 +1,5 @@
 /// Interaction model decoding tests against Discord's documented sample payloads.
-namespace discord
+namespace discord_http
 
 /// `developers/interactions/application-commands.mdx` lines 533-570, Slash Command Interaction.
 priv const SLASH_COMMAND_JSON: str = r#"{

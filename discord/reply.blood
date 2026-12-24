@@ -1,5 +1,5 @@
 /// Interaction response wire types and the typed `Reply` payload.
-namespace discord
+namespace discord_http
 
 /// Message flag: only the invoking user can see the response.
 pub const FLAG_EPHEMERAL: u64 = 64u64

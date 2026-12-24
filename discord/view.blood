@@ -1,7 +1,7 @@
 /// Components V2 view builder: every message-capable component, serialized to Discord's
-/// component JSON. Interactive components take a typed event (`discord.Event`); their
+/// component JSON. Interactive components take a typed event (`discord_http.Event`); their
 /// `custom_id` is `{view_key}:{event_code}`.
-namespace discord
+namespace discord_http
 
 /// Discord component type codes (`components/reference.mdx`).
 @derive(std.Eq, std.Show, Copy)
@@ -173,8 +173,8 @@ pub struct OverflowGroup {
 }
 
 /// A generic Discord component node. `kind` is a `ComponentType.code` value; `event` is the
-/// event code (from `discord.Event.code`) that becomes `custom_id = "{view_key}:{event}"`;
-/// `raw` holds a pre-serialized component from `discord.raw_component`.
+/// event code (from `discord_http.Event.code`) that becomes `custom_id = "{view_key}:{event}"`;
+/// `raw` holds a pre-serialized component from `discord_http.raw_component`.
 @derive(std.Eq, std.Show)
 pub struct Component {
     pub kind: u64,
@@ -650,84 +650,84 @@ pub fn View.new() -> View {
 /// Appends a Text Display.
 pub fn View.text(move v: View, content: str) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.text(content))
+    components.push(discord_http.text(content))
     View { components, ephemeral }
 }
 
 /// Appends an Action Row.
 pub fn View.row(move v: View, move children: Vec<Component>) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.row(move children))
+    components.push(discord_http.row(move children))
     View { components, ephemeral }
 }
 
 /// Appends a Container.
 pub fn View.container(move v: View, move children: Vec<Component>) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.container(move children))
+    components.push(discord_http.container(move children))
     View { components, ephemeral }
 }
 
 /// Appends a Section with one Text Display and an accessory.
 pub fn View.section(move v: View, content: str, move accessory: Component) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.section(content, move accessory))
+    components.push(discord_http.section(content, move accessory))
     View { components, ephemeral }
 }
 
 /// Appends a Separator.
 pub fn View.separator(move v: View) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.separator())
+    components.push(discord_http.separator())
     View { components, ephemeral }
 }
 
 /// Appends a Thumbnail (Discord only accepts it as a Section accessory).
 pub fn View.thumbnail(move v: View, url: str) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.thumbnail(url))
+    components.push(discord_http.thumbnail(url))
     View { components, ephemeral }
 }
 
 /// Appends a Media Gallery from plain URLs.
 pub fn View.media_gallery(move v: View, move urls: Vec<str>) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.media_gallery(move urls))
+    components.push(discord_http.media_gallery(move urls))
     View { components, ephemeral }
 }
 
 /// Appends a Media Gallery from explicit items.
 pub fn View.media_gallery_items(move v: View, move items: Vec<GalleryItem>) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.media_gallery_items(move items))
+    components.push(discord_http.media_gallery_items(move items))
     View { components, ephemeral }
 }
 
 /// Appends a File.
 pub fn View.file(move v: View, url: str) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.file(url))
+    components.push(discord_http.file(url))
     View { components, ephemeral }
 }
 
 /// Appends a Collapsible.
 pub fn View.collapsible(move v: View, move items: Vec<CollapsibleItem>) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.collapsible(move items))
+    components.push(discord_http.collapsible(move items))
     View { components, ephemeral }
 }
 
 /// Appends an Overflow Menu from groups.
 pub fn View.overflow_menu(move v: View, move groups: Vec<OverflowGroup>) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.overflow_menu(move groups))
+    components.push(discord_http.overflow_menu(move groups))
     View { components, ephemeral }
 }
 
 /// Appends an Overflow Menu with one unlabeled group of items.
 pub fn View.overflow_menu_items(move v: View, move items: Vec<MenuItem>) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.overflow_menu([discord.overflow_group(move items)]))
+    components.push(discord_http.overflow_menu([discord_http.overflow_group(move items)]))
     View { components, ephemeral }
 }
 
@@ -738,10 +738,10 @@ pub fn View.add(move v: View, move child: Component) -> View {
     View { components, ephemeral }
 }
 
-/// Appends a raw JSON component (`discord.raw_component`).
+/// Appends a raw JSON component (`discord_http.raw_component`).
 pub fn View.raw(move v: View, json: str) -> View {
     let View { components, ephemeral } = move v
-    components.push(discord.raw_component(json))
+    components.push(discord_http.raw_component(json))
     View { components, ephemeral }
 }
 

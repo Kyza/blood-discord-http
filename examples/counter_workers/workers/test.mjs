@@ -99,7 +99,7 @@ async function drain() {
 
 const env = { STORE: kv };
 
-// ── Discord interaction payload builders (same shapes as discord.testkit) ─────────────────
+// ── Discord interaction payload builders (same shapes as discord_http.testkit) ─────────────────
 
 function slashBody(id, name, options) {
   return JSON.stringify({

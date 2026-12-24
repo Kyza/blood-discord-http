@@ -1,5 +1,5 @@
 /// Store service, Memory layer and record wrappers.
-namespace discord
+namespace discord_http
 
 @derive(Copy)
 priv struct StoreTestFail {

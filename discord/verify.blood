@@ -1,7 +1,7 @@
 /// Ed25519 verification of Discord interaction request signatures.
 ///
 /// Uses `std.crypto.ed25519_verify_bytes`, which Blood marks EARLY PRE-ALPHA and UNAUDITED.
-namespace discord
+namespace discord_http
 
 /// A Discord application's Ed25519 public key.
 @derive(Copy, std.Eq)

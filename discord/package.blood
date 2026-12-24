@@ -1,5 +1,5 @@
 /// `discord_http`: reactive Discord UI library for HTTP interactions (no gateway).
-/// The code namespace is `discord`.
+/// The code namespace is `discord_http`, matching the package name.
 Package {
     name: "discord_http"
     version: "0.1.0"

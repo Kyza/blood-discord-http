@@ -97,7 +97,7 @@ env.host_background_submit:  func (i32, i32) -> void                 (interactio
 Slices are `(ptr, len)` and the glue copies the text out while the import runs. Every import
 only records an effect in the current wasm call:
 
-- `host_now_ns` -> `BigInt(Date.now()) * 1_000_000n` (the library provides `discord.HostClock`
+- `host_now_ns` -> `BigInt(Date.now()) * 1_000_000n` (the library provides `discord_http.HostClock`
   over it because 0.0.20's `Clock.Live.now`/`wall` return 0 on wasm and `sleep`/`zone_offset`
   do not link there).
 - `host_store_put` / `host_store_delete` -> pending KV writes/deletes.
@@ -106,16 +106,16 @@ only records an effect in the current wasm call:
 
 After the wasm call returns, the glue awaits the KV puts/deletes and the `fetch()` calls.
 Because Workers KV and `fetch` are async and Blood wasm cannot await, the library's
-`discord.Store.Host(preloaded)` returns the preloaded value from `get` (checking the record's
-`expires_at_ns`), queues `put`/`delete`, `discord.Rest.Host` queues the REST request and answers
-`true`, and `discord.Background.Host` queues `submit` and answers `true`. The library seam is
-`discord.HostCalls`; the example's `HostBridge` layer implements it over the `Host` extern
+`discord_http.Store.Host(preloaded)` returns the preloaded value from `get` (checking the record's
+`expires_at_ns`), queues `put`/`delete`, `discord_http.Rest.Host` queues the REST request and answers
+`true`, and `discord_http.Background.Host` queues `submit` and answers `true`. The library seam is
+`discord_http.HostCalls`; the example's `HostBridge` layer implements it over the `Host` extern
 service, and `package.blood` lists every `@export` and extern symbol in
 `ffi: Ffi { symbols: [...]; common: Link { ld_flags: ["--allow-undefined"] } }`.
 
 The `handle` config uses the demo public key
 `6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1` (Ed25519 seed `[5u8; 32]`,
-matching `discord.testkit`) and application id `222`. Replace `PUBLIC_KEY_HEX` and
+matching `discord_http.testkit`) and application id `222`. Replace `PUBLIC_KEY_HEX` and
 `APPLICATION_ID` in `main.blood` for a real bot, rebuild, and keep the Node harness's signing
 seed in sync if you keep using it.
 
@@ -135,7 +135,7 @@ wrangler kv namespace create STORE
   which is Workers KV's minimum); `ttl_ns == 0` omits `expirationTtl`.
 - KV is last-write-wins and eventually consistent; a click that reaches a different edge
   location right after the initial response may briefly see no state (answered with the expired
-  text). For strongly consistent or serialized per-view state, implement `discord.Store` over a
+  text). For strongly consistent or serialized per-view state, implement `discord_http.Store` over a
   Durable Object (the library's `Store` service is the seam).
 
 ## Deploy with Wrangler
@@ -220,4 +220,4 @@ recorder, and signs requests with Node Web Crypto Ed25519. It covers:
   PATCH/POST is logged by the glue (`counter_workers: <METHOD> <url> -> <status>`) rather than
   surfaced to Discord.
 - Blood `std.sys.Clock.Live` returns 0 on wasm32-unknown-unknown in 0.0.20; always provide
-  `std.sys.Clock = discord.HostClock` (the example does).
+  `std.sys.Clock = discord_http.HostClock` (the example does).

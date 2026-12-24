@@ -1,6 +1,6 @@
 /// Test helpers for bots built with `discord_http`: request signing, Discord interaction
 /// payload builders and response reading.
-namespace discord
+namespace discord_http
 
 /// Application id used by the testkit interaction payloads.
 pub const TEST_APPLICATION_ID: str = "222"

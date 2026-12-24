@@ -1,5 +1,5 @@
 /// Interaction response JSON and HTTP response tests.
-namespace discord
+namespace discord_http
 
 priv fn json_component(text: str) -> std.json.Value {
     std.json.Value.parse(text) ?? std.json.Value.Null

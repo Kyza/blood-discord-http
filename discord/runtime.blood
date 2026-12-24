@@ -1,10 +1,10 @@
 /// The reactive runtime behind the generated `{T}.App` layer: request verification, interaction
 /// dispatch, view rendering, state persistence, view diffing and effect application.
 ///
-/// The generated code (from `@derive(discord.Commands)`) supplies the typed glue for the user's
+/// The generated code (from `@derive(discord_http.Commands)`) supplies the typed glue for the user's
 /// service: it dispatches commands, decodes events and calls `view`/`update`. The runtime owns
 /// everything generic: HTTP responses, the `ViewRecord` lifecycle, and the `Update<S>` effects.
-namespace discord
+namespace discord_http
 
 /// The parsed, verified request preamble: the outcome before any session is entered.
 pub enum Preamble {
@@ -949,7 +949,7 @@ pub fn apply_reply<S: std.Json>(
 }
 
 /// Applies `Update.Followup`: saves state, sends `reply` as a followup through the interaction
-/// token (`discord.Rest`), then answers type 6 for a component/modal or type 5 for a command.
+/// token (`discord_http.Rest`), then answers type 6 for a component/modal or type 5 for a command.
 /// A failed REST send answers ephemeral `config.strings.failed`.
 pub fn apply_followup<S: std.Json>(
     interaction: Interaction,

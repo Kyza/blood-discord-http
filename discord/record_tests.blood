@@ -1,5 +1,5 @@
 /// ViewRecord helpers: construction, TTL, expiry and JSON round-trips.
-namespace discord
+namespace discord_http
 
 test "DEFAULT_TTL_NS is one hour in nanoseconds" {
     assert DEFAULT_TTL_NS == 3_600_000_000_000u64

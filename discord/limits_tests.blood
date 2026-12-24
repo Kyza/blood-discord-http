@@ -1,5 +1,5 @@
 /// Tests for the Discord limit constants and Violation.describe.
-namespace discord
+namespace discord_http
 
 test "limit constants match Discord's documented limits" {
     assert MAX_COMPONENTS == 40u64

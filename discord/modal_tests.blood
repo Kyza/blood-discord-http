@@ -1,5 +1,5 @@
 /// Tests for the modal builder, its modal-only components, validation and callback data JSON.
-namespace discord
+namespace discord_http
 
 @derive(Copy)
 priv enum ModalEvent {
@@ -35,9 +35,9 @@ impl Event for ModalEvent {
 }
 
 priv fn modal_labels(n: u64, title: str) -> Modal {
-    let m: Modal = discord.modal(title.clone(), ModalEvent.Submit)
+    let m: Modal = discord_http.modal(title.clone(), ModalEvent.Submit)
     for i in 0..n {
-        m = m.label("L${i}", discord.text_input("", ModalEvent.Input))
+        m = m.label("L${i}", discord_http.text_input("", ModalEvent.Input))
     }
     m
 }
@@ -45,16 +45,16 @@ priv fn modal_labels(n: u64, title: str) -> Modal {
 // ── Serialization ──────────────────────────────────────────────────────────────────────────
 
 test "modal with Label + String Select and Label + Text Input matches using-modal-components.mdx" {
-    let m: Modal = discord.modal("Bug Report", ModalEvent.Submit)
-        .label("What's your favorite bug?", discord.string_select("Choose...", [
-            discord.option_description("Ant", "ant", "(best option)").with_emoji(discord.emoji_name("🐜")),
-            discord.option("Butterfly", "butterfly").with_emoji(discord.emoji_name("🦋")),
-            discord.option("Caterpillar", "caterpillar").with_emoji(discord.emoji_name("🐛")),
+    let m: Modal = discord_http.modal("Bug Report", ModalEvent.Submit)
+        .label("What's your favorite bug?", discord_http.string_select("Choose...", [
+            discord_http.option_description("Ant", "ant", "(best option)").with_emoji(discord_http.emoji_name("🐜")),
+            discord_http.option("Butterfly", "butterfly").with_emoji(discord_http.emoji_name("🦋")),
+            discord_http.option("Caterpillar", "caterpillar").with_emoji(discord_http.emoji_name("🐛")),
         ], ModalEvent.Pick))
         .described_label(
             "Why is it your favorite?",
             "Please provide as much detail as possible!",
-            discord.text_input_paragraph("Write your explanation here...", ModalEvent.Explain)
+            discord_http.text_input_paragraph("Write your explanation here...", ModalEvent.Explain)
                 .with_length(1000u64, 4000u64)
                 .with_required(true),
         )
@@ -62,11 +62,11 @@ test "modal with Label + String Select and Label + Text Input matches using-moda
 }
 
 test "modal Label + Text Input matches the Game Feedback reference example" {
-    let m: Modal = discord.modal("Game Feedback", ModalEvent.Submit)
+    let m: Modal = discord_http.modal("Game Feedback", ModalEvent.Submit)
         .described_label(
             "What did you find interesting about the game?",
             "Please give us as much detail as possible so we can improve the game!",
-            discord.text_input_paragraph("Write your feedback here...", ModalEvent.Feedback)
+            discord_http.text_input_paragraph("Write your feedback here...", ModalEvent.Feedback)
                 .with_length(100u64, 4000u64)
                 .with_required(true),
         )
@@ -74,30 +74,30 @@ test "modal Label + Text Input matches the Game Feedback reference example" {
 }
 
 test "modal components: file upload, radio group, checkbox group, checkbox, color picker" {
-    let m: Modal = discord.modal("All", ModalEvent.Submit)
-        .label("Upload", discord.file_upload(ModalEvent.Files).with_range(1u64, 10u64).with_required(true))
-        .label("Class", discord.radio_group([
-            discord.option("Warrior", "warrior"),
-            discord.option("Rogue", "rogue"),
+    let m: Modal = discord_http.modal("All", ModalEvent.Submit)
+        .label("Upload", discord_http.file_upload(ModalEvent.Files).with_range(1u64, 10u64).with_required(true))
+        .label("Class", discord_http.radio_group([
+            discord_http.option("Warrior", "warrior"),
+            discord_http.option("Rogue", "rogue"),
         ], ModalEvent.Class))
-        .label("Days", discord.checkbox_group([
-            discord.option("Monday", "mon"),
-            discord.option("Tuesday", "tue").selected(),
+        .label("Days", discord_http.checkbox_group([
+            discord_http.option("Monday", "mon"),
+            discord_http.option("Tuesday", "tue").selected(),
         ], ModalEvent.Days))
-        .label("Like", discord.checkbox(ModalEvent.Like).checked())
-        .label("Color", discord.color_picker(ModalEvent.Color).with_default_color(5793266u64))
+        .label("Like", discord_http.checkbox(ModalEvent.Like).checked())
+        .label("Color", discord_http.color_picker(ModalEvent.Color).with_default_color(5793266u64))
     assert m.to_json("9") == r##"{"custom_id":"9:Submit","title":"All","components":[{"type":18,"label":"Upload","component":{"type":19,"custom_id":"9:Files","min_values":1,"max_values":10,"required":true}},{"type":18,"label":"Class","component":{"type":21,"custom_id":"9:Class","options":[{"label":"Warrior","value":"warrior"},{"label":"Rogue","value":"rogue"}]}},{"type":18,"label":"Days","component":{"type":22,"custom_id":"9:Days","options":[{"label":"Monday","value":"mon"},{"label":"Tuesday","value":"tue","default":true}]}},{"type":18,"label":"Like","component":{"type":23,"custom_id":"9:Like","default":true}},{"type":18,"label":"Color","component":{"type":28,"custom_id":"9:Color","default":5793266}}]}"##
 }
 
 test "modal allows a top-level Text Display and an omitted placeholder matches the Jail example" {
-    let m: Modal = discord.modal("Jail", ModalEvent.Submit)
-        .add(discord.text("This action will move the selected user and take away all their permissions **for 1 hour**."))
-        .label("Choose a user", discord.user_select("", ModalEvent.User).with_required(true))
+    let m: Modal = discord_http.modal("Jail", ModalEvent.Submit)
+        .add(discord_http.text("This action will move the selected user and take away all their permissions **for 1 hour**."))
+        .label("Choose a user", discord_http.user_select("", ModalEvent.User).with_required(true))
     assert m.to_json("77") == r##"{"custom_id":"77:Submit","title":"Jail","components":[{"type":10,"content":"This action will move the selected user and take away all their permissions **for 1 hour**."},{"type":18,"label":"Choose a user","component":{"type":5,"custom_id":"77:User","required":true}}]}"##
 }
 
 test "Modal.custom_id and with_title" {
-    let m: Modal = discord.modal("Old", ModalEvent.Submit).with_title("New")
+    let m: Modal = discord_http.modal("Old", ModalEvent.Submit).with_title("New")
     assert m.title == "New"
     assert m.custom_id("42") == "42:Submit"
     assert m.to_json("42") == r##"{"custom_id":"42:Submit","title":"New","components":[]}"##
@@ -124,22 +124,22 @@ test "modal title at 45 chars is valid; 46 reports ModalTitleTooLong" {
 }
 
 test "Label label at 45 chars is valid; 46 reports LabelTooLong" {
-    let ok: Modal = discord.modal("T", ModalEvent.Submit)
-        .label(std.text.repeat("l", 45u64), discord.text_input("", ModalEvent.Input))
+    let ok: Modal = discord_http.modal("T", ModalEvent.Submit)
+        .label(std.text.repeat("l", 45u64), discord_http.text_input("", ModalEvent.Input))
     assert ok.validate("k").len() == 0u64
-    let bad: Modal = discord.modal("T", ModalEvent.Submit)
-        .label(std.text.repeat("l", 46u64), discord.text_input("", ModalEvent.Input))
+    let bad: Modal = discord_http.modal("T", ModalEvent.Submit)
+        .label(std.text.repeat("l", 46u64), discord_http.text_input("", ModalEvent.Input))
     let violations: Vec<Violation> = bad.validate("k")
     assert violations.len() == 1u64
     assert violations[0] == Violation.LabelTooLong { got: 46u64, max: 45u64 }
 }
 
 test "Label description at 100 chars is valid; 101 reports DescriptionTooLong" {
-    let ok: Modal = discord.modal("T", ModalEvent.Submit)
-        .described_label("L", std.text.repeat("d", 100u64), discord.text_input("", ModalEvent.Input))
+    let ok: Modal = discord_http.modal("T", ModalEvent.Submit)
+        .described_label("L", std.text.repeat("d", 100u64), discord_http.text_input("", ModalEvent.Input))
     assert ok.validate("k").len() == 0u64
-    let bad: Modal = discord.modal("T", ModalEvent.Submit)
-        .described_label("L", std.text.repeat("d", 101u64), discord.text_input("", ModalEvent.Input))
+    let bad: Modal = discord_http.modal("T", ModalEvent.Submit)
+        .described_label("L", std.text.repeat("d", 101u64), discord_http.text_input("", ModalEvent.Input))
     let violations: Vec<Violation> = bad.validate("k")
     assert violations.len() == 1u64
     assert violations[0] == Violation.DescriptionTooLong { got: 101u64, max: 100u64 }
@@ -156,11 +156,11 @@ test "modal custom_id at 100 chars is valid; 101 reports CustomIdTooLong" {
 }
 
 test "modal Text Display total at 4000 chars is valid; 4001 reports TextTooLong" {
-    let ok: Modal = discord.modal("T", ModalEvent.Submit)
-        .add(discord.text(std.text.repeat("a", 4000u64)))
+    let ok: Modal = discord_http.modal("T", ModalEvent.Submit)
+        .add(discord_http.text(std.text.repeat("a", 4000u64)))
     assert ok.validate("k").len() == 0u64
-    let bad: Modal = discord.modal("T", ModalEvent.Submit)
-        .add(discord.text(std.text.repeat("a", 4001u64)))
+    let bad: Modal = discord_http.modal("T", ModalEvent.Submit)
+        .add(discord_http.text(std.text.repeat("a", 4001u64)))
     let violations: Vec<Violation> = bad.validate("k")
     assert violations.len() == 1u64
     assert violations[0] == Violation.TextTooLong { got: 4001u64, max: 4000u64 }
@@ -168,8 +168,8 @@ test "modal Text Display total at 4000 chars is valid; 4001 reports TextTooLong"
 
 test "modal validates nested component custom_id length including the view key" {
     let key_bad: str = std.text.repeat("k", 97u64)
-    let m: Modal = discord.modal("T", ModalEvent.Submit)
-        .label("L", discord.text_input("", ModalEvent.Input))
+    let m: Modal = discord_http.modal("T", ModalEvent.Submit)
+        .label("L", discord_http.text_input("", ModalEvent.Input))
     let violations: Vec<Violation> = m.validate(key_bad)
     // 97 + ":" + "Submit" = 104 and 97 + ":" + "Input" = 103, both over 100
     assert violations.len() == 2u64

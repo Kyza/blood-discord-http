@@ -1,5 +1,5 @@
 /// Per-view persisted record for the reactive runtime.
-namespace discord
+namespace discord_http
 
 /// Default idle TTL for a stored view: one hour in nanoseconds.
 pub const DEFAULT_TTL_NS: u64 = 3_600_000_000_000u64

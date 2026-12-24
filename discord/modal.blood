@@ -1,6 +1,6 @@
 /// Modal builder for interaction response type 9: a title, an event binding and Label-wrapped
 /// modal components. `Modal.to_json(view_key)` produces the callback `data` object.
-namespace discord
+namespace discord_http
 
 /// A modal: title (<=45 chars), the event code for `custom_id = "{view_key}:{event_code}"`,
 /// and 1-5 top-level components (Labels wrapping modal-capable inputs, or Text Displays).
@@ -32,14 +32,14 @@ pub fn Modal.add(move m: Modal, move child: Component) -> Modal {
 /// Wraps `child` in a Label and appends it.
 pub fn Modal.label(move m: Modal, label: str, move child: Component) -> Modal {
     let Modal { title, event, components } = move m
-    components.push(discord.label(label, move child))
+    components.push(discord_http.label(label, move child))
     Modal { title, event, components }
 }
 
 /// Wraps `child` in a Label with a description and appends it.
 pub fn Modal.described_label(move m: Modal, label: str, description: str, move child: Component) -> Modal {
     let Modal { title, event, components } = move m
-    components.push(discord.label_described(label, description, move child))
+    components.push(discord_http.label_described(label, description, move child))
     Modal { title, event, components }
 }
 

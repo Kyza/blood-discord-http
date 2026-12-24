@@ -1,6 +1,6 @@
 /// Command registration: bulk-overwrite the application's command manifest over the Discord
 /// REST API.
-namespace discord
+namespace discord_http
 
 /// Where [[sync]] registers the commands: globally or in one guild (instant).
 @derive(std.Eq, std.Show)

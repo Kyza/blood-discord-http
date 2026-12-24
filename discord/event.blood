@@ -1,8 +1,8 @@
 /// The event code contract: every typed interaction event maps to one code string that is
 /// embedded in its component's `custom_id` as `{view_key}:{code}`.
-namespace discord
+namespace discord_http
 
-/// A closed user event type. `@derive(discord.Event)` generates this impl for enums: `code`
+/// A closed user event type. `@derive(discord_http.Event)` generates this impl for enums: `code`
 /// matches every variant (payload variants included) to its declared variant name.
 @deriver(
     derive_event,

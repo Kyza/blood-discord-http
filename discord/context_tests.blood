@@ -1,5 +1,5 @@
 /// Context and ambient Session tests.
-namespace discord
+namespace discord_http
 
 /// Same documented slash command sample as models_tests.blood, kept local to this test file.
 priv const CTX_SLASH_JSON: str = r#"{

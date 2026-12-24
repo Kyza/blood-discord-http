@@ -1,5 +1,5 @@
 /// Tests for the Event trait and its use as a generic bound.
-namespace discord
+namespace discord_http
 
 @derive(Copy)
 priv enum PingEvent {
@@ -28,12 +28,12 @@ test "Event.code returns the variant code" {
 
 test "Event bound works through a generic helper and into a component" {
     assert code_of(PingEvent.Ping) == "Ping"
-    let b: Component = discord.button("Ping", PingEvent.Ping)
+    let b: Component = discord_http.button("Ping", PingEvent.Ping)
     assert b.event == .Some("Ping")
     assert b.kind == ComponentType.code(.Button)
 }
 
-@derive(discord.Event)
+@derive(discord_http.Event)
 priv enum DerivedEvent {
     Inc,
     Dec,
@@ -41,12 +41,12 @@ priv enum DerivedEvent {
     Name { name: str, n: i64 },
 }
 
-test "@derive(discord.Event) generates code for every variant" {
+test "@derive(discord_http.Event) generates code for every variant" {
     assert DerivedEvent.Inc.code() == "Inc"
     assert Event.code(DerivedEvent.Dec) == "Dec"
     assert DerivedEvent.Pick { values: ["a"] }.code() == "Pick"
     assert DerivedEvent.Name { name: "x", n: 1i64 }.code() == "Name"
-    let c: Component = discord.button("x", DerivedEvent.Pick { values: ["a", "b"] })
+    let c: Component = discord_http.button("x", DerivedEvent.Pick { values: ["a", "b"] })
     assert c.event == Option<str>.Some("Pick")
     assert Event.code(DerivedEvent.Inc) == "Inc"
 }

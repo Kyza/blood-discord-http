@@ -1,5 +1,5 @@
 /// Tests for the runtime helpers, config, rest client and view/modal helpers.
-namespace discord
+namespace discord_http
 
 // ── Config ─────────────────────────────────────────────────────────────────────────────────
 
@@ -140,21 +140,21 @@ test "raw_event copies the component payload into a RawEvent" {
 
 // ── View and modal helpers ────────────────────────────────────────────────────────────────
 
-@derive(discord.Event)
+@derive(discord_http.Event)
 priv enum RtEvent {
     Inc,
     Pick { values: Vec<str> },
 }
 
 test "View.disable_interactive disables buttons, selects, overflow items and label children" {
-    let v: View = discord.view()
+    let v: View = discord_http.view()
         .text("hi")
         .row([
-            discord.button("+1", RtEvent.Inc),
-            discord.string_select("p", [discord.option("A", "a")], RtEvent.Pick { values: [] }),
+            discord_http.button("+1", RtEvent.Inc),
+            discord_http.string_select("p", [discord_http.option("A", "a")], RtEvent.Pick { values: [] }),
         ])
-        .overflow_menu_items([discord.menu_item("m", RtEvent.Inc)])
-        .add(discord.label("Name", discord.text_input_field("name", "Name")))
+        .overflow_menu_items([discord_http.menu_item("m", RtEvent.Inc)])
+        .add(discord_http.label("Name", discord_http.text_input_field("name", "Name")))
     let d: View = v.disable_interactive()
     assert d.components[0].disabled is .None
     assert d.components[1].components[0].disabled == Option<bool>.Some(true)
@@ -170,14 +170,14 @@ test "field-named modal inputs emit view_key-prefixed custom ids" {
     let cases: Vec<Component> = [
         text_input_field("name", "Name"),
         text_input_paragraph_field("bio", "Bio"),
-        string_select_field("pick", "Pick", [discord.option("A", "a")]),
+        string_select_field("pick", "Pick", [discord_http.option("A", "a")]),
         user_select_field("user", "User"),
         role_select_field("role", "Role"),
         mentionable_select_field("mention", "Mention"),
         channel_select_field("channel", "Channel"),
         file_upload_field("file"),
-        radio_group_field("radio", [discord.option("A", "a")]),
-        checkbox_group_field("checks", [discord.option("A", "a")]),
+        radio_group_field("radio", [discord_http.option("A", "a")]),
+        checkbox_group_field("checks", [discord_http.option("A", "a")]),
         checkbox_field("flag"),
         color_picker_field("color"),
     ]
@@ -187,14 +187,14 @@ test "field-named modal inputs emit view_key-prefixed custom ids" {
     assert cases[2].custom_id_of("77") == Option<str>.Some("77:pick")
     assert cases[11].custom_id_of("77") == Option<str>.Some("77:color")
     // The existing event-bound modal inputs still work.
-    let old: Component = discord.text_input("Name", RtEvent.Inc)
+    let old: Component = discord_http.text_input("Name", RtEvent.Inc)
     assert old.custom_id_of("77") == Option<str>.Some("77:Inc")
 }
 
 test "Modal.components_values and Reply.for_modal resolve field custom ids" {
-    let m: Modal = discord.modal("Edit", RtEvent.Pick { values: [] })
-        .label("Name", discord.text_input_field("name", "Name"))
-        .described_label("Bio", "Tell us", discord.text_input_paragraph_field("bio", "Bio"))
+    let m: Modal = discord_http.modal("Edit", RtEvent.Pick { values: [] })
+        .label("Name", discord_http.text_input_field("name", "Name"))
+        .described_label("Bio", "Tell us", discord_http.text_input_paragraph_field("bio", "Bio"))
     let values: Vec<std.json.Value> = m.components_values("123")
     assert values.len() == 2u64
     let reply: Reply = Reply.for_modal(m, "123")
@@ -213,7 +213,7 @@ test "Update convenience constructors build each variant" {
         .Render { state } => assert state.count == 1i64,
         _ => assert false,
     }
-    let m: Update<DemoState> = Update.open_modal(s.clone(), discord.modal("Edit", RtEvent.Inc))
+    let m: Update<DemoState> = Update.open_modal(s.clone(), discord_http.modal("Edit", RtEvent.Inc))
     match m {
         .OpenModal { state, modal } => {
             assert state.count == 1i64
@@ -255,15 +255,15 @@ test "Reply.message_payload_json returns the serialized message data" {
 test "Rest.Http calls the interaction webhook endpoints through http.Client.Stub" {
     provide {
         std.Log.Null,
-        discord.Rest.Http,
+        discord_http.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
     } {
         http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{\"id\":\"1\"}")
         http.ClientStubCtrl.on_patch("/api/v10/webhooks/222/tok/messages/@original", 200u16, "{\"id\":\"1\"}")
         http.ClientStubCtrl.on_delete("/api/v10/webhooks/222/tok/messages/@original", 200u16, "")
-        assert discord.Rest.followup("222", "tok", "{\"content\":\"hi\"}")
-        assert discord.Rest.edit_original("222", "tok", "{\"content\":\"edited\"}")
-        assert discord.Rest.delete_original("222", "tok")
+        assert discord_http.Rest.followup("222", "tok", "{\"content\":\"hi\"}")
+        assert discord_http.Rest.edit_original("222", "tok", "{\"content\":\"edited\"}")
+        assert discord_http.Rest.delete_original("222", "tok")
         let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
         assert reqs.len() == 3u64
         assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok"
@@ -286,15 +286,15 @@ test "Rest.Http calls the interaction webhook endpoints through http.Client.Stub
 test "Rest.Http returns false on transport failure and non-2xx status" {
     provide {
         std.Log.Null,
-        discord.Rest.Http,
+        discord_http.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
     } {
         // No route registered: the stub fails the request.
-        assert !discord.Rest.followup("222", "tok", "{}")
+        assert !discord_http.Rest.followup("222", "tok", "{}")
         http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 500u16, "{\"message\":\"boom\"}")
-        assert !discord.Rest.followup("222", "tok", "{}")
-        assert !discord.Rest.edit_original("222", "tok", "{}")
-        assert !discord.Rest.delete_original("222", "tok")
+        assert !discord_http.Rest.followup("222", "tok", "{}")
+        assert !discord_http.Rest.edit_original("222", "tok", "{}")
+        assert !discord_http.Rest.delete_original("222", "tok")
     }
 }
 
@@ -309,10 +309,10 @@ test "App routes on config.endpoint_path and answers unmatched paths with 404" {
         std.Log.Null,
         DemoUi.App(config),
         DemoUi.Live,
-        discord.Session = discord.Session.Jobs,
-        discord.Store.Memory,
-        discord.Background.Memory,
-        discord.Rest.Http,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
@@ -336,10 +336,10 @@ test "config.view_ttl_ns controls the idle expiry" {
         std.Log.Null,
         DemoUi.App(config),
         DemoUi.Live,
-        discord.Session = discord.Session.Jobs,
-        discord.Store.Memory,
-        discord.Background.Memory,
-        discord.Rest.Http,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
     } {
@@ -361,17 +361,17 @@ test "the runtime leaves the ambient session after a request" {
         std.Log.Null,
         DemoUi.App(config),
         DemoUi.Live,
-        discord.Session = discord.Session.Jobs,
-        discord.Store.Memory,
-        discord.Background.Memory,
-        discord.Rest.Http,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
         let body: str = "{\"type\":1}"
         let res: http.Response = http.call(.Post, "/", demo_headers(body), body)
         assert res.status == 200u16
-        let ctx: Context = discord.context()
+        let ctx: Context = discord_http.context()
         assert ctx.interaction_id == ""
         assert ctx.token == ""
     }

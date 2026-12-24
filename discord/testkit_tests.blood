@@ -1,5 +1,5 @@
 /// Tests for `discord/testkit.blood`: signed headers and interaction payload builders.
-namespace discord
+namespace discord_http
 
 priv const TK_SEED: [u8; 32] = [3u8; 32]
 

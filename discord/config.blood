@@ -1,5 +1,5 @@
 /// Runtime configuration and library-generated strings.
-namespace discord
+namespace discord_http
 
 /// Every string the library generates, default English, overridable (for a localization library
 /// or custom copy).
@@ -36,7 +36,7 @@ pub fn Config.from_hex(public_key_hex: str) -> Config fails { std.Malformed } {
 }
 
 /// Escape hatch for unknown or future Discord components: an event payload delivered verbatim
-/// to an event variant holding a `discord.RawEvent`.
+/// to an event variant holding a `discord_http.RawEvent`.
 @derive(std.Json, std.Eq, std.Show)
 pub struct RawEvent {
     pub custom_id: str = ""

@@ -1,5 +1,5 @@
 /// Native server wiring: the `http.App` interactions endpoint plus the background worker pool.
-namespace discord
+namespace discord_http
 
 /// Command sync settings for [[ServeOptions.sync]].
 pub struct SyncOptions {

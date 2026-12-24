@@ -1,7 +1,7 @@
 /// The synchronous host bridge used by the wasm/Workers adapter: the JS glue implements it
 /// over `extern service` imports, records the requested KV/REST/background effects during the
 /// wasm call, and performs the async work after the wasm call returns.
-namespace discord
+namespace discord_http
 
 /// Host operations a wasm package provides to [[HostClock]], [[Store.Host]], [[Rest.Host]] and
 /// [[Background.Host]]. Native builds never provide it.

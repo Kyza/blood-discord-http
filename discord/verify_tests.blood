@@ -1,5 +1,5 @@
 /// Ed25519 request verification tests.
-namespace discord
+namespace discord_http
 
 priv const VERIFY_SEED: [u8; 32] = [7u8; 32]
 priv const OTHER_SEED: [u8; 32] = [9u8; 32]

@@ -1,5 +1,5 @@
 /// Reactive view store: a shareable service holding serialized view records by view key.
-namespace discord
+namespace discord_http
 
 /// A stored value and its absolute expiry timestamp (`0` = never expires).
 priv struct StoredEntry {

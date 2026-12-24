@@ -1,7 +1,7 @@
-/// Discord's documented component limits, and the violations `discord.View.validate` and
-/// `discord.Modal.validate` report. Every limit is checked at runtime because the rendered view
+/// Discord's documented component limits, and the violations `discord_http.View.validate` and
+/// `discord_http.Modal.validate` report. Every limit is checked at runtime because the rendered view
 /// depends on state.
-namespace discord
+namespace discord_http
 
 /// Total components on a message, including children and menu action items.
 pub const MAX_COMPONENTS: u64 = 40

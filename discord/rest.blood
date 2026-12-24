@@ -1,11 +1,11 @@
 /// Outbound Discord REST calls for interaction followups and original-response edits.
-namespace discord
+namespace discord_http
 
 /// The Discord API base URL.
 pub const REST_BASE: str = "https://discord.com/api/v10"
 
 /// The Discord REST calls the reactive runtime needs. `Rest.Http` implements them over
-/// `http.Client`; tests provide `discord.Rest = discord.Rest.Http` with `http.Client.Stub`.
+/// `http.Client`; tests provide `discord_http.Rest = discord_http.Rest.Http` with `http.Client.Stub`.
 pub service Rest {
     /// PATCH `/webhooks/{application_id}/{token}/messages/@original` with `payload_json`.
     fn edit_original(application_id: str, token: str, payload_json: str) -> bool

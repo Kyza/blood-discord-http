@@ -1,5 +1,5 @@
 /// Effects a user `update` (or command) returns: what the runtime should do with the next state.
-namespace discord
+namespace discord_http
 
 /// What a handler wants the runtime to do next. `Render` re-renders the view from `state`;
 /// `OpenModal` answers with a modal; `Reply` sends a new message; `Followup` sends a followup

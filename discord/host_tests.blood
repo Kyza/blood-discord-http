@@ -1,6 +1,6 @@
 /// Tests for the synchronous host bridge: `HostClock`, `Store.Host`, `Rest.Host` and
 /// `Background.Host` over a recording `HostCalls` layer.
-namespace discord
+namespace discord_http
 
 /// Reads what the recording `HostCalls` layer recorded.
 priv shareable service HostProbe {
@@ -77,12 +77,12 @@ test "Store.Host returns the preloaded value, honors the record expiry, and forw
     let preloaded: Option<str> = Option<str>.Some(ViewRecord.to_json(record))
     provide {
         HostProbeMem,
-        discord.Store = discord.Store.Host(preloaded),
+        discord_http.Store = discord_http.Store.Host(preloaded),
     } {
-        assert discord.Store.get("view-1", 199i64) == Option<str>.Some(ViewRecord.to_json(record))
-        assert discord.Store.get("view-1", 200i64) is .None
-        discord.Store.put("view-1", "value", 100i64, 500u64)
-        discord.Store.delete("view-1")
+        assert discord_http.Store.get("view-1", 199i64) == Option<str>.Some(ViewRecord.to_json(record))
+        assert discord_http.Store.get("view-1", 200i64) is .None
+        discord_http.Store.put("view-1", "value", 100i64, 500u64)
+        discord_http.Store.delete("view-1")
         assert HostProbe.puts() == ["view-1|value|500"]
         assert HostProbe.deletes() == ["view-1"]
     }
@@ -91,20 +91,20 @@ test "Store.Host returns the preloaded value, honors the record expiry, and forw
 test "Store.Host with no preloaded value answers None" {
     provide {
         HostProbeMem,
-        discord.Store = discord.Store.Host(Option<str>.None),
+        discord_http.Store = discord_http.Store.Host(Option<str>.None),
     } {
-        assert discord.Store.get("view-1", 0i64) is .None
+        assert discord_http.Store.get("view-1", 0i64) is .None
     }
 }
 
 test "Rest.Host queues edit_original, followup and delete_original through HostCalls" {
     provide {
         HostProbeMem,
-        discord.Rest = discord.Rest.Host,
+        discord_http.Rest = discord_http.Rest.Host,
     } {
-        assert discord.Rest.edit_original("222", "tok", "{\"content\":\"edited\"}")
-        assert discord.Rest.followup("222", "tok", "{\"content\":\"followup\"}")
-        assert discord.Rest.delete_original("222", "tok")
+        assert discord_http.Rest.edit_original("222", "tok", "{\"content\":\"edited\"}")
+        assert discord_http.Rest.followup("222", "tok", "{\"content\":\"followup\"}")
+        assert discord_http.Rest.delete_original("222", "tok")
         let reqs: Vec<str> = HostProbe.requests()
         assert reqs.len() == 3u64
         assert reqs[0] == "PATCH|https://discord.com/api/v10/webhooks/222/tok/messages/@original|{\"content\":\"edited\"}"
@@ -116,17 +116,17 @@ test "Rest.Host queues edit_original, followup and delete_original through HostC
 test "Background.Host records submits, refuses take with BackgroundClosed and closes as a no-op" {
     provide {
         HostProbeMem,
-        discord.Background = discord.Background.Host,
+        discord_http.Background = discord_http.Background.Host,
     } {
-        assert discord.Background.submit(BackgroundJob { interaction_json: "{\"id\":\"1\"}" })
+        assert discord_http.Background.submit(BackgroundJob { interaction_json: "{\"id\":\"1\"}" })
         assert HostProbe.backgrounds() == ["{\"id\":\"1\"}"]
         let closed: bool = try {
-            let _ = discord.Background.take()?
+            let _ = discord_http.Background.take()?
             false
         } catch {
             BackgroundClosed { .. } => true,
         }
         assert closed
-        discord.Background.close()
+        discord_http.Background.close()
     }
 }

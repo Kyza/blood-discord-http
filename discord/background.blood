@@ -1,7 +1,7 @@
 /// Background command jobs: a bounded in-process queue shared by the generated `{T}.App` handler
-/// and the worker pool started by `discord.serve`, plus the edit-original helpers the generated
+/// and the worker pool started by `discord_http.serve`, plus the edit-original helpers the generated
 /// `{T}.Background` handler uses.
-namespace discord
+namespace discord_http
 
 /// One queued background command: the raw interaction request body.
 @derive(std.Eq, std.Show)
@@ -13,7 +13,7 @@ pub struct BackgroundJob {
 @derive(Copy, std.Eq, std.Show)
 pub struct BackgroundClosed {}
 
-/// Number of worker tasks `discord.serve` starts by default.
+/// Number of worker tasks `discord_http.serve` starts by default.
 pub const DEFAULT_BACKGROUND_WORKERS: u64 = 4u64
 
 /// Capacity of [[Background.Memory]]: jobs queued beyond it are refused by `submit`.
