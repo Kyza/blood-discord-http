@@ -34,6 +34,12 @@ const MANIFEST = [
       },
     ],
   },
+  {
+    name: "upload",
+    type: 1,
+    description: "Upload an image as a followup",
+    options: [],
+  },
 ];
 
 const applicationId = process.env.DISCORD_APPLICATION_ID;

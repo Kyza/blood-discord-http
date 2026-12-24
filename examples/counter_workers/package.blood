@@ -19,6 +19,8 @@ Package {
             "host_store_put",
             "host_store_delete",
             "host_rest_request",
+            "host_rest_request_auth",
+            "host_rest_request_files",
             "host_background_submit",
         ]
         common: Link { ld_flags: ["--allow-undefined"] }

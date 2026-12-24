@@ -32,6 +32,8 @@ You do not need to clone this repository.
 - [The reactive model](#the-reactive-model)
 - [Derive surface reference](#derive-surface-reference)
 - [Runtime pieces](#runtime-pieces)
+- [File attachments](#file-attachments)
+- [Bot-token message edits](#bot-token-message-edits)
 - [Native serve and sync](#native-serve-and-sync)
 - [Cloudflare Workers](#cloudflare-workers)
 - [Components V2](#components-v2)
@@ -397,12 +399,12 @@ Every operation must carry exactly one Discord marker attribute.
 
 | Attribute | Where | Keys / shape |
 |---|---|---|
-| `@discord_http.command(description: "...", name: "...", group: "...", background: true, ephemeral: true)` | slash command method | `description` required (1-100 chars); `name` defaults to the method name (lowercase, 1-32 chars, Discord's slash-name rule); `group` puts the command as a type 1 subcommand of top-level command `group` (one group level; the group's top-level description is the group name); `background` and `ephemeral` are boolean flags. Returns `S` or `discord_http.Update<S>`. |
+| `@discord_http.command(description: "...", name: "...", group: "...", background: true, ephemeral: true, integration_types: "1", contexts: "0,1,2")` | slash command method | `description` required (1-100 chars); `name` defaults to the method name (lowercase, 1-32 chars, Discord's slash-name rule); `group` puts the command as a type 1 subcommand of top-level command `group` (one group level; the group's top-level description is the group name); `background` and `ephemeral` are boolean flags. `integration_types` and `contexts` are optional comma-separated integers emitted as manifest arrays (see [Manifest JSON](#manifest-json)). Returns `S` or `discord_http.Update<S>`. |
 | `@discord_http.render` | `fn view(state: S) -> discord_http.View` | Exactly one per service. May declare `fails`; a failure answers ephemeral `config.strings.failed` and is logged. |
 | `@discord_http.update` | `fn update(state: S, event: E) -> discord_http.Update<S>` | Exactly one per service. `E` must be a non-linear enum with `@derive(discord_http.Event)`. May declare `fails`; a failure answers ephemeral `config.strings.failed` and is logged. |
 | `@discord_http.autocomplete` | `fn city(query: str) -> Vec<discord_http.Choice>` | Zero or more per service, one `query: str` parameter. Linked from a command option by `autocomplete: "city"`. May declare `fails`. |
-| `@discord_http.user_command` | `fn inspect(target: discord_http.User) -> S` or `-> discord_http.Update<S>` | User context-menu command (manifest type 2). Optional `name:`/`description:` on the attribute; manifest emits `{"name":..., "type":2}`. |
-| `@discord_http.message_command` | `fn quote(target: discord_http.Message) -> S` or `-> discord_http.Update<S>` | Message context-menu command (manifest type 3). Manifest emits `{"name":..., "type":3}`. |
+| `@discord_http.user_command` | `fn inspect(target: discord_http.User) -> S` or `-> discord_http.Update<S>` | User context-menu command (manifest type 2). Optional `name:`/`description:`/`integration_types:`/`contexts:` on the attribute; manifest emits `{"name":..., "type":2}` plus the optional scope arrays. |
+| `@discord_http.message_command` | `fn quote(target: discord_http.Message) -> S` or `-> discord_http.Update<S>` | Message context-menu command (manifest type 3). Optional `name:`/`description:`/`integration_types:`/`contexts:`; manifest emits `{"name":..., "type":3}` plus the optional scope arrays. |
 | `@discord_http.option.Option(description: "...", min: N, max: N, min_length: N, max_length: N, autocomplete: "city")` | command parameter | Parameter metadata; see below. |
 
 Command methods, `view`, `update` and `autocomplete` methods may declare `fails`; failures are
@@ -469,16 +471,30 @@ choices. A service may have only one `@discord_http.render` and one `@discord_ht
 - user commands: `{"name":..., "type":2}`;
 - message commands: `{"name":..., "type":3}`.
 
+Optional scope fields on every command object:
+
+- `"integration_types":[...]` from `integration_types: "1"` (comma-separated integers; each value
+  `0` = `GUILD_INSTALL` or `1` = `USER_INSTALL`);
+- `"contexts":[...]` from `contexts: "0,1,2"` (comma-separated integers; each value `0` = `GUILD`,
+  `1` = `BOT_DM`, `2` = `PRIVATE_CHANNEL`).
+
+Both fields are emitted only when the attribute is present, in attribute order after `options`.
+Values are validated at compile time: non-integers, empty tokens and out-of-range values are
+`std.meta.Refused` derive errors. For a user-install-only app use `integration_types: "1",
+contexts: "0,1,2"`:
+
+```blood
+@discord_http.command(description: "Compute", integration_types: "1", contexts: "0,1,2")
+fn compute(expr: str) -> Answer
+```
+
+On a grouped slash command the attributes apply to the top-level group object (taken from the
+group's first subcommand), because Discord defines `integration_types`/`contexts` only at the top
+level.
+
 Subcommand groups appear as one top-level command named after the group with `type:1` and the
 group's subcommands in `options`. Commands are emitted in declaration order. Bulk overwrite
 replaces every command type, so the manifest always contains all of them.
-
-> **User-install note:** the current manifest does not emit Discord's `integration_types` or
-> `contexts` fields. For a user-install-only (`USER_INSTALL`) app, Discord expects
-> `"integration_types": [1]` on each command (`GUILD_INSTALL` = 0, `USER_INSTALL` = 1), with
-> `contexts` chosen from `GUILD` = 0, `BOT_DM` = 1 and `PRIVATE_CHANNEL` = 2. Adding those
-> needs a change in the manifest builder in `discord/commands.blood` (or an attribute surface
-> for them); it is not configurable today.
 
 ### Generated items in the `{T}` namespace
 
@@ -601,22 +617,128 @@ pub service Rest {
     fn edit_original(application_id: str, token: str, payload_json: str) -> bool
     fn followup(application_id: str, token: str, payload_json: str) -> bool
     fn delete_original(application_id: str, token: str) -> bool
+    fn edit_original_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool
+    fn followup_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool
+    fn edit_message(bot_token: str, channel_id: str, message_id: str, payload_json: str) -> bool
+    fn delete_message(bot_token: str, channel_id: str, message_id: str) -> bool
+    fn edit_message_files(bot_token: str, channel_id: str, message_id: str, payload_json: str, files: Vec<FileUpload>) -> bool
 }
 ```
 
 `discord_http.Rest.Http` implements it over `http.Client` against
 `discord_http.REST_BASE = "https://discord.com/api/v10"`:
 
-- `PATCH /webhooks/{application_id}/{token}/messages/@original`
-- `POST /webhooks/{application_id}/{token}`
-- `DELETE /webhooks/{application_id}/{token}/messages/@original`
+- `PATCH /webhooks/{application_id}/{token}/messages/@original` (`edit_original`,
+  `edit_original_files`)
+- `POST /webhooks/{application_id}/{token}` (`followup`, `followup_files`)
+- `DELETE /webhooks/{application_id}/{token}/messages/@original` (`delete_original`)
+- `PATCH /channels/{channel_id}/messages/{message_id}` (`edit_message`, `edit_message_files`)
+- `DELETE /channels/{channel_id}/messages/{message_id}` (`delete_message`)
 
-Non-2xx and transport failures answer `false`; the runtime logs and falls back to
-`config.strings.failed` where applicable.
+The `*_files` variants send `multipart/form-data` with a `payload_json` part and `files[n]` parts
+(see [File attachments](#file-attachments)); with an empty `files` vector they fall back to the
+JSON body. The bot-token channel-message methods set `Authorization: Bot {bot_token}` and
+`User-Agent: {discord_http.BOT_USER_AGENT}` (the webhook methods authenticate with the URL's
+interaction token). Non-2xx, transport or invalid-header failures answer `false`; the runtime logs
+and falls back to `config.strings.failed` where applicable.
+
+URL helpers: `discord_http.rest_webhook_url(application_id, token)`,
+`discord_http.rest_original_url(application_id, token)` and
+`discord_http.rest_channel_message_url(channel_id, message_id)`.
 
 `discord_http.Rest.Host` implements `Rest` over `discord_http.HostCalls` for wasm hosts: each call queues
-the request with `host_rest_request` and answers `true` (the JS glue performs the `fetch` after
-the wasm call returns).
+the request through the host seam (`rest_request`, `rest_request_auth` or `rest_request_files`)
+and answers `true` (the JS glue performs the `fetch` after the wasm call returns).
+
+### File attachments
+
+A `discord_http.FileUpload` is one uploaded file:
+
+```blood
+pub struct FileUpload {
+    pub filename: str = ""
+    pub description: str = ""
+    pub content_type: str = ""
+    pub data: Vec<u8> = []
+}
+```
+
+Attach files to a message reply via `MessageData.files` (default `[]`), the builders
+`discord_http.MessageData.with_file`, `discord_http.Reply.with_file` or
+`discord_http.view_reply_with_files(view, view_key, files)`, and read them back with
+`discord_http.Reply.files(reply)`:
+
+```blood
+let reply: discord_http.Reply = discord_http.view_reply_with_files(
+    discord_http.view()
+        .text("Result")
+        .media_gallery(["attachment://pod_0.webp"]),
+    "view-key",
+    [
+        discord_http.FileUpload {
+            filename: "pod_0.webp",
+            description: "Main result",
+            content_type: "image/webp",
+            data: image_bytes,
+        },
+    ],
+)
+```
+
+Or chain on any message reply: `discord_http.Reply.text("Result").with_file(file)`. Adding a file
+to a non-message reply (`Reply.pong()`, etc.) turns it into a `CHANNEL_MESSAGE_WITH_SOURCE` reply.
+Inside components reference files as `attachment://<filename>` (Media Gallery, File, Thumbnail).
+
+Serialization:
+
+- `Reply.to_json()` / `MessageData.to_json()` stays the JSON payload; when `files` is non-empty it
+  includes Discord's `attachments` array:
+  `"attachments":[{"id":0,"filename":"pod_0.webp","description":"Main result"}]` (`description`
+  is omitted when empty).
+- `Reply.to_response()` returns `http.Response { status: 200, content_type: "multipart/form-data;
+  boundary=<boundary>", body: http.Body.Bytes(body) }` when files are present, with a
+  `payload_json` part (`Content-Type: application/json`) holding the same reply JSON and one
+  `files[n]` part per file (`Content-Disposition: form-data; name="files[n]";
+  filename="<filename>"`, `Content-Type: <content_type>` or `application/octet-stream`).
+
+The pure encoder is public for tests and custom callers:
+`discord_http.encode_multipart_form(payload_json: str, files: Vec<FileUpload>) -> (str, Vec<u8>)`
+returns `(content_type, body)`, and `discord_http.multipart_boundary(payload_json, files) -> str`
+chooses the boundary. The boundary starts as `----blood-discord-http-boundary` and appends `1`,
+`2`, ... until it occurs nowhere in `payload_json` or any file's filename, content type or data
+(deterministic, no randomness). Parts are separated by CRLF and the body ends with
+`--<boundary>--\r\n`. `"`, CR and LF in the filename/content-type parameters are percent-encoded
+(`%22`, `%0D`, `%0A`).
+
+`Update.Followup` with a file-bearing reply calls `Rest.followup_files` (JSON `Rest.followup`
+otherwise); `Update.Reply` with files answers multipart through `Reply.to_response()`.
+
+### Bot-token message edits
+
+After the 15-minute interaction token expires (or on a timer), edit or delete a message with the
+bot token instead of the interaction token:
+
+- `discord_http.Rest.edit_message(bot_token, channel_id, message_id, payload_json) -> bool` —
+  `PATCH https://discord.com/api/v10/channels/{channel_id}/messages/{message_id}` with
+  `Authorization: Bot {bot_token}`, `User-Agent: {discord_http.BOT_USER_AGENT}` and
+  `Content-Type: application/json`.
+- `discord_http.Rest.delete_message(bot_token, channel_id, message_id) -> bool` — `DELETE` on the
+  same URL with the same headers.
+- `discord_http.Rest.edit_message_files(bot_token, channel_id, message_id, payload_json, files) ->
+  bool` — the multipart/form-data variant.
+
+For example, to disable a message's components later:
+
+```blood
+let payload: str = "{\"flags\":32768,\"components\":[...disabled components...]}"
+let edited: bool = discord_http.Rest.edit_message(config.bot_token, channel_id, message_id, payload)
+```
+
+On Workers, `Rest.Host` queues these through `HostCalls.rest_request_auth` (JSON) and
+`HostCalls.rest_request_files` (multipart, with the `authorization` parameter); `workers/glue.js`
+sends the `Authorization` header and builds `multipart/form-data` with `FormData` (`payload_json` +
+a `files[0]` Blob) when the host recorded a file request. Ephemeral messages cannot be edited by
+bot token — only by the interaction token before it expires.
 
 ### `discord_http.Session` and `discord_http.Context`
 
@@ -659,9 +781,13 @@ Helpers in `discord/background.blood`: `background_decode(interaction_json)`,
 - Builders: `Reply.pong()`, `Reply.text(content)`, `Reply.ephemeral(content)`,
   `Reply.defer_message(ephemeral)`, `Reply.defer_update()`, `Reply.update_text(content)`,
   `Reply.autocomplete(choices)`, `Reply.modal(custom_id, title, components)`,
-  `Reply.to_json()`, `Reply.to_response()`.
+  `Reply.with_file(file)`, `Reply.to_json()`, `Reply.to_response()`.
 - View helpers: `view_reply(view, view_key)`, `view_update(view, view_key)`,
-  `view_components(view, view_key)`, `Reply.message_payload_json(reply)`.
+  `view_reply_with_files(view, view_key, files)`, `view_components(view, view_key)`,
+  `Reply.message_payload_json(reply)`, `Reply.files(reply)`.
+- File types/encoding: `discord_http.FileUpload`, `MessageData.files`, `MessageData.with_file`,
+  `encode_multipart_form(payload_json, files) -> (str, Vec<u8>)`,
+  `multipart_boundary(payload_json, files) -> str` (see [File attachments](#file-attachments)).
 
 ### `discord_http.Scope`
 
@@ -760,8 +886,11 @@ harness. Full details are in
     to `http.call(.Post, "/", headers_text, body_text)`.
 - **Host imports** (`shareable extern service Host` in `main.blood`, module `env` in JS):
   `host_now_ns() -> u64`, `host_store_put(key, value, ttl_ns)`, `host_store_delete(key)`,
-  `host_rest_request(method, url, body)`, `host_background_submit(interaction_json)`. Slices
-  are `(ptr, len)`. Host calls only record effects: the async work happens after wasm returns.
+  `host_rest_request(method, url, body)`,
+  `host_rest_request_auth(method, url, authorization, body)`,
+  `host_rest_request_files(method, url, authorization, payload_json, filename, content_type, data)`,
+  `host_background_submit(interaction_json)`. Slices are `(ptr, len)`. Host calls only record
+  effects: the async work happens after wasm returns.
 - **Library seam:** `discord_http.HostCalls` (`discord/host.blood`) is implemented by the example's
   `HostBridge` layer over the extern service. The library layers over it are:
   - `discord_http.HostClock: std.sys.Clock` — Blood 0.0.20's `Clock.Live.now`/`wall` return 0 on
@@ -770,9 +899,16 @@ harness. Full details are in
     value for the request's view key (unless the record is expired), `put`/`delete` queue host
     KV writes.
   - `discord_http.Rest.Host: Rest` — queues `PATCH`/`POST`/`DELETE` to the Discord webhook URLs via
-    `host_rest_request` and answers `true`.
+    `rest_request`, bot-token channel message edits/deletes via `rest_request_auth`, and
+    multipart file requests via `rest_request_files`, answering `true`. The glue's `applyEffects`
+    builds a `FormData` with `payload_json` and a `files[0]` Blob for file requests, sets the
+    `authorization` header when present, and `fetch()`es it.
   - `discord_http.Background.Host: Background` — `submit` calls `host_background_submit` and answers
     `true`; `take` fails `BackgroundClosed`; `close` is a no-op.
+- **File uploads on Workers:** the host seam carries one file per request (`files[0]`); the `/upload`
+  example command returns an `Update.Followup` with a `Reply.with_file(...)` and the Node harness
+  asserts the queued `fetch()` gets a `FormData` with `payload_json` + `files[0]` (`pod_0.webp`,
+  `image/webp`). Use `Rest.Http` (native) for multi-file requests.
 - **KV preload:** Workers KV is async and Blood wasm cannot await, so the JS glue computes the
   view key before calling wasm and awaits the KV read: `interaction.id` for type 2 commands,
   the prefix before `:` of `data.custom_id` for types 3 and 5, and nothing for types 1 and 4.
@@ -783,7 +919,7 @@ harness. Full details are in
   the App answers type 5 immediately. The Worker schedules `ctx.waitUntil(task)`: the task calls
   the second wasm export `handle_background(interaction_json, out)`, then awaits the queued KV
   writes and the `PATCH .../messages/@original` fetch.
-- **Wasm build size (this example):** 1,032,448 bytes raw / 333,885 bytes `gzip -9 -n`.
+- **Wasm build size (this example):** 1,078,652 bytes raw / 351,956 bytes `gzip -9 -n`.
 
 ### KV setup, deploy and endpoint
 
@@ -838,7 +974,8 @@ node workers/test.mjs
 The harness loads the built wasm, provides the host imports through the real glue, mocks KV
 with an async `Map`, replaces `fetch` with a recorder, signs requests with Node Web Crypto
 Ed25519, and covers PING, `/counter start=5`, button clicks, no-op type 6, modal open/submit,
-401 on an invalid signature, expired state and the background `/slow` PATCH flow.
+401 on an invalid signature, expired state, the background `/slow` PATCH flow, and the `/upload`
+file followup (`FormData` with `payload_json` and a `files[0]` Blob).
 
 ## Components V2
 
@@ -1171,13 +1308,14 @@ and `tls.io` packages.
 | `discord/view.blood` | Components V2 builder, `View`, serialization, validation |
 | `discord/modal.blood` | `Modal` builder and modal-capable inputs |
 | `discord/reply.blood` | Wire reply types, flags and `Reply` helpers |
+| `discord/multipart.blood` | `FileUpload`, RFC 7578 multipart/form-data boundary and body encoder |
 | `discord/update.blood` | `Update<S>` effects |
 | `discord/config.blood` | `Config`, `Strings`, `Config.from_hex`, `RawEvent` |
 | `discord/limits.blood` | Discord limit constants and `Violation` |
 | `discord/record.blood` | `ViewRecord`, `DEFAULT_TTL_NS`, record JSON helpers |
 | `discord/store.blood` | `Store` service, `Store.Memory`, `Store.Host` (preloaded KV + host writes), record load/save/delete helpers |
-| `discord/host.blood` | `HostCalls` synchronous host seam, `HostClock` (`std.sys.Clock` over `HostCalls`) |
-| `discord/rest.blood` | `Rest` service, `Rest.Http`, `Rest.Host`, Discord webhook URLs |
+| `discord/host.blood` | `HostCalls` synchronous host seam (`now_ns`, `store_put`, `store_delete`, `rest_request`, `rest_request_auth`, `rest_request_files`, `background_submit`), `HostClock` (`std.sys.Clock` over `HostCalls`) |
+| `discord/rest.blood` | `Rest` service, `Rest.Http`, `Rest.Host`, Discord webhook/channel URLs, multipart and bot-token message helpers |
 | `discord/background.blood` | `Background` queue, `Background.Memory`, `BackgroundJob`, `BackgroundHandler`, background helpers |
 | `discord/runtime.blood` | Request preamble, dispatch glue, view/effect application, diff and responses |
 | `discord/commands.blood` | `@derive(discord_http.Commands)` deriver and manifest generation |

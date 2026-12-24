@@ -17,7 +17,7 @@ priv const PUBLIC_KEY_HEX: str = "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6
 /// The HTTP path the generated `App` mounts (the Workers endpoint path).
 priv const ENDPOINT_PATH: str = "/"
 
-/// The stored state of a view.
+/// A stored state of the counter or fetch demo.
 @derive(std.Json, std.Eq, std.Show)
 pub enum CounterState {
     Counter { title: str, count: i64 },
@@ -44,6 +44,9 @@ pub service CounterUi {
     @discord_http.command(description: "Fetch a URL in the background", background: true)
     fn slow(@discord_http.option.Option(description: "URL to fetch") url: str) -> CounterState
 
+    @discord_http.command(description: "Upload an image as a followup")
+    fn upload() -> discord_http.Update<CounterState>
+
     @discord_http.render
     fn view(state: CounterState) -> discord_http.View
 
@@ -59,6 +62,19 @@ pub layer CounterLive: CounterUi needs { discord_http.Session } {
 
     fn slow(url: str) -> CounterState {
         CounterState.Slow { url: url.clone() }
+    }
+
+    fn upload() -> discord_http.Update<CounterState> {
+        let data: Vec<u8> = std.bytes.of_str("fake-webp-bytes")
+        discord_http.Update.Followup {
+            state: CounterState.Counter { title: "Upload", count: 0i64 },
+            reply: discord_http.Reply.text("Uploaded").with_file(discord_http.FileUpload {
+                filename: "pod_0.webp",
+                description: "Wolfram pod image",
+                content_type: "image/webp",
+                data,
+            }),
+        }
     }
 
     fn view(state: CounterState) -> discord_http.View {
@@ -116,6 +132,16 @@ pub shareable extern service Host {
     fn host_store_put(key: [u8], value: [u8], ttl_ns: u64) = "host_store_put"
     fn host_store_delete(key: [u8]) = "host_store_delete"
     fn host_rest_request(method: [u8], url: [u8], body: [u8]) = "host_rest_request"
+    fn host_rest_request_auth(method: [u8], url: [u8], authorization: [u8], body: [u8]) = "host_rest_request_auth"
+    fn host_rest_request_files(
+        method: [u8],
+        url: [u8],
+        authorization: [u8],
+        payload_json: [u8],
+        filename: [u8],
+        content_type: [u8],
+        data: [u8],
+    ) = "host_rest_request_files"
     fn host_background_submit(interaction_json: [u8]) = "host_background_submit"
 }
 
@@ -133,6 +159,30 @@ pub layer HostBridge: discord_http.HostCalls needs { Host } {
 
     fn rest_request(method: str, url: str, body: str) {
         Host.host_rest_request(method, url, body)
+    }
+
+    fn rest_request_auth(method: str, url: str, authorization: str, body: str) {
+        Host.host_rest_request_auth(method, url, authorization, body)
+    }
+
+    fn rest_request_files(
+        method: str,
+        url: str,
+        authorization: str,
+        payload_json: str,
+        filename: str,
+        content_type: str,
+        data: Vec<u8>,
+    ) {
+        Host.host_rest_request_files(
+            method,
+            url,
+            authorization,
+            payload_json,
+            filename,
+            content_type,
+            data.view_of(),
+        )
     }
 
     fn background_submit(interaction_json: str) {

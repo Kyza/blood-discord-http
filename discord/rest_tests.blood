@@ -1,0 +1,186 @@
+/// Tests for `Rest.Http`: multipart file uploads and bot-token message edit/delete.
+namespace discord_http
+
+priv fn rest_upload(filename: str, description: str, content_type: str, data: str) -> FileUpload {
+    FileUpload {
+        filename: filename.clone(),
+        description: description.clone(),
+        content_type: content_type.clone(),
+        data: std.bytes.of_str(data),
+    }
+}
+
+priv fn client_bytes(req: http.ClientRequest) -> Vec<u8> {
+    match req.body.clone() {
+        .Bytes { data } => data.clone(),
+        _ => [],
+    }
+}
+
+priv fn client_json(req: http.ClientRequest) -> str {
+    match req.body.clone() {
+        .Json { data } => data.clone(),
+        _ => "",
+    }
+}
+
+test "Rest.Http.edit_original_files PATCHes multipart/form-data to the original response" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_patch("/api/v10/webhooks/222/tok/messages/@original", 200u16, "{\"id\":\"1\"}")
+        let files: Vec<FileUpload> = [
+            rest_upload("pod_0.webp", "Wolfram image", "image/webp", "WEBP"),
+            rest_upload("pod_1.webp", "", "image/webp", "WEBP2"),
+        ]
+        let payload: str = "{\"flags\":32768,\"components\":[],\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"},{\"id\":1,\"filename\":\"pod_1.webp\"}]}"
+        assert discord_http.Rest.edit_original_files("222", "tok", payload, files)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Patch
+        assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok/messages/@original"
+        assert reqs[0].headers.get("Content-Type") == Option<str>.Some("multipart/form-data; boundary=----blood-discord-http-boundary")
+        assert reqs[0].headers.get("Authorization") == Option<str>.None
+        let body: Vec<u8> = client_bytes(reqs[0].clone())
+        let (_, expected) = encode_multipart_form(payload, files)
+        assert std.bytes.eq(body.view_of(), expected.view_of())
+        let text: str = std.text.from_utf8_lossy(body.view_of())
+        assert text.contains("name=\"payload_json\"")
+        assert text.contains("{\"flags\":32768,\"components\":[],\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"},{\"id\":1,\"filename\":\"pod_1.webp\"}]}")
+        assert text.contains("name=\"files[0]\"; filename=\"pod_0.webp\"\r\nContent-Type: image/webp\r\n\r\nWEBP\r\n")
+        assert text.contains("name=\"files[1]\"; filename=\"pod_1.webp\"\r\nContent-Type: image/webp\r\n\r\nWEBP2\r\n")
+    }
+}
+
+test "Rest.Http.followup_files POSTs multipart/form-data to the interaction webhook" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{\"id\":\"1\"}")
+        let files: Vec<FileUpload> = [
+            rest_upload("pod_0.webp", "", "image/webp", "WEBP"),
+        ]
+        let payload: str = "{\"content\":\"hi\",\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}"
+        assert discord_http.Rest.followup_files("222", "tok", payload, files)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Post
+        assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok"
+        assert reqs[0].headers.get("Content-Type") == Option<str>.Some("multipart/form-data; boundary=----blood-discord-http-boundary")
+        let body: Vec<u8> = client_bytes(reqs[0].clone())
+        let (_, expected) = encode_multipart_form(payload, files)
+        assert std.bytes.eq(body.view_of(), expected.view_of())
+    }
+}
+
+test "Rest.Http file methods fall back to JSON when there are no files" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_patch("/api/v10/webhooks/222/tok/messages/@original", 200u16, "{}")
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{}")
+        assert discord_http.Rest.edit_original_files("222", "tok", "{\"content\":\"a\"}", [])
+        assert discord_http.Rest.followup_files("222", "tok", "{\"content\":\"b\"}", [])
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert client_json(reqs[0].clone()) == "{\"content\":\"a\"}"
+        assert client_json(reqs[1].clone()) == "{\"content\":\"b\"}"
+    }
+}
+
+test "Rest.Http.edit_message PATCHes the channel message with the bot token and User-Agent" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_patch("/api/v10/channels/444/messages/555", 200u16, "{\"id\":\"555\"}")
+        let payload: str = "{\"content\":\"edited\"}"
+        assert discord_http.Rest.edit_message("bot-token", "444", "555", payload)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Patch
+        assert reqs[0].url == "https://discord.com/api/v10/channels/444/messages/555"
+        assert reqs[0].headers.get("Authorization") == Option<str>.Some("Bot bot-token")
+        assert reqs[0].headers.get("User-Agent") == Option<str>.Some(BOT_USER_AGENT)
+        assert reqs[0].headers.get("Content-Type") == Option<str>.Some("application/json")
+        assert client_json(reqs[0].clone()) == "{\"content\":\"edited\"}"
+    }
+}
+
+test "Rest.Http.delete_message DELETEs the channel message with the bot token" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_delete("/api/v10/channels/444/messages/555", 200u16, "")
+        assert discord_http.Rest.delete_message("bot-token", "444", "555")
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Delete
+        assert reqs[0].url == "https://discord.com/api/v10/channels/444/messages/555"
+        assert reqs[0].headers.get("Authorization") == Option<str>.Some("Bot bot-token")
+        assert reqs[0].headers.get("User-Agent") == Option<str>.Some(BOT_USER_AGENT)
+        assert reqs[0].body == http.ClientBody.Empty
+    }
+}
+
+test "Rest.Http.edit_message_files PATCHes multipart with Authorization and User-Agent" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_patch("/api/v10/channels/444/messages/555", 200u16, "{\"id\":\"555\"}")
+        let files: Vec<FileUpload> = [
+            rest_upload("pod_0.webp", "", "image/webp", "WEBP"),
+        ]
+        let payload: str = "{\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}"
+        assert discord_http.Rest.edit_message_files("bot-token", "444", "555", payload, files)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Patch
+        assert reqs[0].url == "https://discord.com/api/v10/channels/444/messages/555"
+        assert reqs[0].headers.get("Authorization") == Option<str>.Some("Bot bot-token")
+        assert reqs[0].headers.get("User-Agent") == Option<str>.Some(BOT_USER_AGENT)
+        assert reqs[0].headers.get("Content-Type") == Option<str>.Some("multipart/form-data; boundary=----blood-discord-http-boundary")
+        let body: Vec<u8> = client_bytes(reqs[0].clone())
+        let (_, expected) = encode_multipart_form(payload, files)
+        assert std.bytes.eq(body.view_of(), expected.view_of())
+    }
+}
+
+test "Rest.Http new operations return false on transport failure and non-2xx status" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        let files: Vec<FileUpload> = [
+            rest_upload("pod_0.webp", "", "image/webp", "WEBP"),
+        ]
+        // No routes registered: the stub fails every request.
+        assert !discord_http.Rest.edit_original_files("222", "tok", "{}", files)
+        assert !discord_http.Rest.followup_files("222", "tok", "{}", files)
+        assert !discord_http.Rest.edit_message("bot-token", "444", "555", "{}")
+        assert !discord_http.Rest.delete_message("bot-token", "444", "555")
+        assert !discord_http.Rest.edit_message_files("bot-token", "444", "555", "{}", files)
+
+        http.ClientStubCtrl.on_patch("/api/v10/webhooks/222/tok/messages/@original", 500u16, "{}")
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 500u16, "{}")
+        http.ClientStubCtrl.on_patch("/api/v10/channels/444/messages/555", 500u16, "{}")
+        http.ClientStubCtrl.on_delete("/api/v10/channels/444/messages/555", 500u16, "{}")
+        assert !discord_http.Rest.edit_original_files("222", "tok", "{}", files)
+        assert !discord_http.Rest.followup_files("222", "tok", "{}", files)
+        assert !discord_http.Rest.edit_message("bot-token", "444", "555", "{}")
+        assert !discord_http.Rest.delete_message("bot-token", "444", "555")
+        assert !discord_http.Rest.edit_message_files("bot-token", "444", "555", "{}", files)
+    }
+}

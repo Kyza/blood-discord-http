@@ -17,7 +17,8 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   rejected by `blood check` in a consumer).
 - `workspace.blood` members:
   - `discord/` — the library package `discord_http` (core models, Ed25519, reactive runtime,
-    View/Components V2 builders, Store, testkit, native `pkg/http` adapter, Workers wasm adapter).
+    View/Components V2 builders, multipart encoder, Store, testkit, native `pkg/http` adapter,
+    Workers wasm adapter).
   - `examples/counter/` — native example bot (`counter_bot`): counter buttons, poll buttons,
     modal (rename), autocomplete, `background: true` slow command.
   - `examples/counter_workers/` — wasm package `counter_workers` (exports `handle`), `workers/`
@@ -86,13 +87,17 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 - REST: base `https://discord.com/api/v10`, `Authorization: Bot <token>`,
   `User-Agent: DiscordBot ($url, $versionNumber)`, `Content-Type: application/json`
   (`reference.mdx` lines 12-22, 109-135, 236-252).
+  - File uploads: `multipart/form-data` (`payload_json` = application/json part, `files[n]` parts
+    with `filename` in `Content-Disposition`; payload `attachments` array maps index -> file).
 - Outbound calls (all four in scope):
   - registration/sync (bulk overwrite global + guild)
   - edit/delete original response, create/edit/delete followups via the 15-minute interaction
     token (`/webhooks/{application_id}/{interaction_token}/messages/@original`, `POST
     /webhooks/{application_id}/{interaction_token}`, `/messages/{message_id}`)
   - edit/delete the view's message with the bot token after the interaction token expires:
-    `PATCH/DELETE /channels/{channel.id}/messages/{message.id}`
+    `PATCH/DELETE /channels/{channel.id}/messages/{message.id}` (`Authorization: Bot <token>`,
+    `User-Agent: DiscordBot (...)`; implemented as `Rest.edit_message`, `Rest.delete_message`
+    and `Rest.edit_message_files`)
   - rate-limit aware REST: honor `X-RateLimit-Limit/Remaining/Reset/Reset-After/Bucket`, retry
     429 using `Retry-After` / `retry_after`, global 50 req/s per bot, interaction endpoints are
     exempt from the bot global limit (`topics/rate-limits.mdx` lines 122-142;
@@ -136,7 +141,8 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   `http.Client.execute(req) -> ClientResponse needs { Client } fails { ClientError }`;
   `http.Client.Stub(.empty())` + `http.ClientStubCtrl` for tests.
 - `pkg/http` has no multipart/form-data encoder (grep over `form.blood`, `encode.blood`, client:
-  none). File uploads are out of scope unless hand-built later.
+  none), so `discord/multipart.blood` implements RFC 7578 encoding in pure Blood (`FileUpload`,
+  `multipart_boundary`, `encode_multipart_form`) for file uploads.
 - TLS: `pkg/tls` and `pkg/http/tls` are early pre-alpha/unaudited; server TLS only HTTP/1.1.
   Native deployments use a reverse proxy / tunnel (e.g. cloudflared) or accept the unaudited
   `BoundServer.run_tls*`.
@@ -237,7 +243,21 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 - `discord_http.Session` — service: `fn current() -> discord_http.Context`.
 - `discord_http.Reply` / `discord_http.InteractionResponse` — `{type, data}` covering PONG 1, message 4,
   defer message 5, defer update 6, update message 7, autocomplete 8, modal 9. Reply helpers
-  like `discord_http.Reply.text("...")`, `.ephemeral()`, `.modal(...)`, `.choices([...])`.
+  like `discord_http.Reply.text("...")`, `.ephemeral()`, `.modal(...)`, `.choices([...])`,
+  `.with_file(file)`. `MessageData { content, flags, components, embeds, files }`; `files` are
+  serialized as `attachments` (`id`, `filename`, optional `description`) and `Reply.to_response()`
+  switches to `200 multipart/form-data; boundary=<boundary>` (via `encode_multipart_form`) when
+  files are present, while `Reply.to_json()` stays JSON. `Reply.files(reply)` reads the files;
+  `view_reply_with_files(view, view_key, files)` builds a view reply with files.
+- `discord_http.FileUpload { filename, description, content_type, data }` — one uploaded file;
+  `discord_http.encode_multipart_form(payload_json, files) -> (content_type, Vec<u8>)` and
+  `discord_http.multipart_boundary(payload_json, files) -> str` (deterministic base
+  `----blood-discord-http-boundary`, appending digits until absent from the payload and every
+  file's filename/content type/data; CRLF-separated parts; final `--boundary--\r\n`).
+- `discord_http.Rest` — `edit_original`, `followup`, `delete_original`, `edit_original_files`,
+  `followup_files`, `edit_message`, `delete_message`, `edit_message_files`; all return `bool`.
+  `Rest.Http` uses `http.Client` (URL helpers `rest_webhook_url`, `rest_original_url`,
+  `rest_channel_message_url`); `Rest.Host` queues through `HostCalls`.
 - `discord_http.View` — Components V2 builder. Components: Action Row, Button, String Select, User
   Select, Role Select, Mentionable Select, Channel Select, Section, Text Display, Thumbnail,
   Media Gallery, File, Separator, Container, Collapsible, Overflow Menu, Menu Action Item.
@@ -364,8 +384,15 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   An enum parameter becomes choices.
 - Metadata attributes: `@discord_http.option.Option(description: ..., min: ..., max: ...,
   min_length: ..., max_length: ..., autocomplete: ...)` on params;
-  `@discord_http.command(description: ..., name: ..., group: ...)` on methods (plus `background`,
-  `ephemeral` flags).
+  `@discord_http.command(description: ..., name: ..., group: ..., integration_types: "1",
+  contexts: "0,1,2")` on methods (plus `background`, `ephemeral` flags; `user_command` and
+  `message_command` also accept `integration_types`/`contexts`).
+  - `integration_types` is a comma-separated list of `0` (GUILD_INSTALL) / `1` (USER_INSTALL);
+    `contexts` is a comma-separated list of `0` (GUILD) / `1` (BOT_DM) / `2` (PRIVATE_CHANNEL).
+    Each is emitted as an integer JSON array on the command when present and omitted otherwise;
+    invalid/empty/out-of-range values are refused at compile time (`std.meta.Refused`). For a
+    user-install-only app: `integration_types: "1", contexts: "0,1,2"`. Grouped subcommands apply
+    the attributes to the top-level group object (taken from the group's first subcommand).
 - Subcommands/subcommand groups via `group`/name.
 - `@discord_http.autocomplete fn city(query: str) -> Vec<discord_http.Choice>` linked from an option by
   `@discord_http.option.Option(autocomplete: "city")`. Autocomplete sends type 8 with at most 25 choices.
@@ -513,10 +540,18 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
     30 s.
 - Settled adapter shape (`examples/counter_workers`):
   - Library seam `discord_http.HostCalls` (`discord/host.blood`): `now_ns`, `store_put`,
-    `store_delete`, `rest_request`, `background_submit`. Library layers `discord_http.HostClock`,
-    `discord_http.Store.Host(move preloaded: Option<str>)`, `discord_http.Rest.Host` and
-    `discord_http.Background.Host` depend on it. The example declares `shareable extern service Host`
-    with the five wasm imports and implements the seam with `HostBridge`.
+    `store_delete`, `rest_request`, `rest_request_auth`, `rest_request_files`, `background_submit`.
+    Library layers `discord_http.HostClock`, `discord_http.Store.Host(move preloaded: Option<str>)`,
+    `discord_http.Rest.Host` and `discord_http.Background.Host` depend on it. The example declares
+    `shareable extern service Host` with the seven wasm imports and implements the seam with
+    `HostBridge`.
+  - `rest_request_auth(method, url, authorization, body)` lets `Rest.Host.edit_message`/
+    `delete_message` send `Authorization: Bot <token>`; `rest_request_files(method, url,
+    authorization, payload_json, filename, content_type, data)` carries one file (the host seam's
+    `files[0]` limit; native `Rest.Http` handles any count). `workers/glue.js` builds a `FormData`
+    with `payload_json` and a `files[0]` `Blob` (filename + content type from the import), adds
+    the `Authorization` header when non-empty, and sends it with `fetch()`; JSON requests still
+    send `content-type: application/json`.
   - Exports: `handle(headers, body, preloaded, mut out) -> u32` and
     `handle_background(interaction_json, mut out) -> u32`; out-buffer envelope = `u16 LE status`
     + 2 reserved zero bytes + body bytes; return bytes written or needed size (two-call).
@@ -549,6 +584,12 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   `CounterUi.validate(state).is_empty()`.
 - Runtime guarantee: no invalid view is ever sent (validation failure -> ephemeral error + log).
 - Verification commands: `blood check`, `blood test`, `blood lint`, plus the wasm build.
+- Test suites cover multipart boundary/body bytes (`discord/multipart_tests.blood`), `Reply`
+  attachments and multipart responses (`discord/reply_tests.blood`), `Rest.Http` multipart and
+  bot-token edit/delete (`discord/rest_tests.blood`), `HostCalls`/`Rest.Host` queueing
+  (`discord/host_tests.blood`), manifest `integration_types`/`contexts`
+  (`discord/commands_tests.blood`), the `Update.Followup` file path (`discord/runtime_tests.blood`)
+  and the Workers glue harness (`node examples/counter_workers/workers/test.mjs`).
 
 ## Evidence files
 

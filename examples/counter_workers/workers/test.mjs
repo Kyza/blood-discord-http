@@ -75,6 +75,7 @@ globalThis.fetch = async (url, init = {}) => {
   fetches.push({
     method: init.method ?? "GET",
     url: String(url),
+    headers: init.headers ?? {},
     contentType: init.headers ? init.headers["content-type"] ?? null : null,
     body: init.body ?? null,
   });
@@ -383,6 +384,35 @@ function stateOf(recordJson) {
   log("9 two-call retry", res, [
     `kv ops: ${JSON.stringify(kv.ops)}`,
     `kv[6006] state: ${JSON.stringify(stateOf(kv.map.get("6006")))}`,
+  ]);
+}
+
+// ── 10. File upload followup /upload -> FormData with payload_json + files[0] Blob ────────
+
+{
+  kv.ops.length = 0;
+  fetches.length = 0;
+  const res = await post(slashBody("7007", "upload", []));
+  assert.equal(res.status, 200);
+  assert.equal(res.text, '{"type":5}');
+  assert.equal(fetches.length, 1);
+  assert.equal(fetches[0].method, "POST");
+  assert.equal(fetches[0].url, "https://discord.com/api/v10/webhooks/222/tok");
+  assert.equal(fetches[0].headers["content-type"], undefined);
+  assert.ok(fetches[0].body instanceof FormData);
+  const payload = JSON.parse(fetches[0].body.get("payload_json"));
+  assert.equal(payload.content, "Uploaded");
+  assert.deepEqual(payload.attachments, [
+    { id: 0, filename: "pod_0.webp", description: "Wolfram pod image" },
+  ]);
+  const file = fetches[0].body.get("files[0]");
+  assert.equal(file.name, "pod_0.webp");
+  assert.equal(file.type, "image/webp");
+  assert.equal(await file.text(), "fake-webp-bytes");
+  log("10 upload file followup", res, [
+    `fetch: ${fetches[0].method} ${fetches[0].url}`,
+    `payload_json: ${fetches[0].body.get("payload_json")}`,
+    `files[0]: ${file.name} ${file.type} ${await file.text()}`,
   ]);
 }
 

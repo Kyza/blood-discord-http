@@ -1,0 +1,124 @@
+/// Multipart/form-data encoding for Discord file uploads (RFC 7578).
+///
+/// Discord accepts file attachments on multipart/form-data requests with a `payload_json` part
+/// (`application/json`) and one `files[n]` part per file (`n` = index in the payload's
+/// `attachments` array). `pkg/http` has no multipart helper, so the encoder lives here in pure
+/// Blood and is shared by `Reply.to_response()` and the `Rest` file methods.
+namespace discord_http
+
+/// One file attachment uploaded with a Discord message.
+pub struct FileUpload {
+    /// The filename shown in Discord; referenced by components as `attachment://<filename>`.
+    pub filename: str = ""
+    /// Optional description (shown as alt text).
+    pub description: str = ""
+    /// The MIME type of `data` (empty -> `application/octet-stream` in the multipart part).
+    pub content_type: str = ""
+    /// The raw file bytes.
+    pub data: Vec<u8> = []
+}
+
+/// The base boundary string; [[multipart_boundary]] appends a counter when it occurs in a payload.
+priv const BOUNDARY_BASE: str = "----blood-discord-http-boundary"
+
+/// Whether `needle` occurs anywhere in `haystack`.
+priv fn bytes_contains(haystack: [u8], needle: [u8]) -> bool {
+    if needle.len == 0u64 {
+        return true
+    }
+    std.bytes.find(haystack, 0u64, haystack.len, needle) < haystack.len
+}
+
+/// Whether `boundary` occurs in the payload JSON or in any file's filename, content type or data.
+priv fn boundary_in_use(boundary: str, payload_json: str, files: Vec<FileUpload>) -> bool {
+    let needle: [u8] = boundary
+    let payload: [u8] = payload_json
+    if bytes_contains(payload, needle) {
+        return true
+    }
+    for f in files {
+        let filename: [u8] = f.filename
+        let content_type: [u8] = f.content_type
+        if bytes_contains(filename, needle) || bytes_contains(content_type, needle)
+            || bytes_contains(f.data.view_of(), needle)
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// Picks a boundary that cannot occur in `payload_json` or any file: the base string, or the base
+/// string followed by `1`, `2`, ... until no payload contains it (deterministic, no randomness).
+pub fn multipart_boundary(payload_json: str, files: Vec<FileUpload>) -> str {
+    let boundary: str = BOUNDARY_BASE.clone()
+    let counter: u64 = 1u64
+    while boundary_in_use(boundary, payload_json, files) {
+        boundary = "${BOUNDARY_BASE}${counter}"
+        counter += 1u64
+    }
+    boundary
+}
+
+/// Escapes the bytes that would break a quoted `Content-Disposition` parameter (WHATWG form-data
+/// encoding: `"` -> `%22`, CR -> `%0D`, LF -> `%0A`). Ordinary filenames pass through unchanged.
+priv fn multipart_param(text: str) -> str {
+    let quoted: str = std.text.replace(text, "\"", "%22")
+    let cr: str = std.text.replace(quoted, "\r", "%0D")
+    std.text.replace(cr, "\n", "%0A")
+}
+
+/// Encodes `payload_json` + `files[0..n]` as `multipart/form-data` (RFC 7578).
+///
+/// Returns `(content_type, body)` where `content_type` is
+/// `multipart/form-data; boundary=<boundary>`. Parts are separated by CRLF and the body ends
+/// with `--<boundary>--\r\n`:
+///
+/// - `payload_json` part: `Content-Disposition: form-data; name="payload_json"` and
+///   `Content-Type: application/json`, followed by `payload_json` verbatim.
+/// - `files[i]` part: `Content-Disposition: form-data; name="files[i]"; filename="<filename>"`
+///   and `Content-Type: <content_type>` (default `application/octet-stream`), followed by the raw
+///   bytes of `files[i].data`.
+pub fn encode_multipart_form(payload_json: str, files: Vec<FileUpload>) -> (str, Vec<u8>) {
+    let boundary: str = multipart_boundary(payload_json, files)
+    let cap: u64 = payload_json.len() + boundary.len() * 2u64 + 256u64
+    for f in files {
+        cap += f.data.len() + f.filename.len() + f.content_type.len() + 160u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+
+    out.push_str("--")
+    out.push_str(boundary)
+    out.push_str("\r\n")
+    out.push_str("Content-Disposition: form-data; name=\"payload_json\"\r\n")
+    out.push_str("Content-Type: application/json\r\n")
+    out.push_str("\r\n")
+    out.push_str(payload_json)
+    out.push_str("\r\n")
+
+    for i in 0..files.len() {
+        let f: FileUpload = files[i].clone()
+        out.push_str("--")
+        out.push_str(boundary)
+        out.push_str("\r\n")
+        out.push_str("Content-Disposition: form-data; name=\"files[${i}]\"; filename=\"")
+        out.push_str(multipart_param(f.filename))
+        out.push_str("\"\r\n")
+        out.push_str("Content-Type: ")
+        if f.content_type == "" {
+            out.push_str("application/octet-stream")
+        } else {
+            out.push_str(multipart_param(f.content_type))
+        }
+        out.push_str("\r\n")
+        out.push_str("\r\n")
+        out.push_bytes(f.data)
+        out.push_str("\r\n")
+    }
+
+    out.push_str("--")
+    out.push_str(boundary)
+    out.push_str("--\r\n")
+
+    ("multipart/form-data; boundary=${boundary}", out.into_vec())
+}

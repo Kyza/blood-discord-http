@@ -1,4 +1,5 @@
-/// Outbound Discord REST calls for interaction followups and original-response edits.
+/// Outbound Discord REST calls for interaction followups, original-response edits and
+/// bot-token message edits/deletes.
 namespace discord_http
 
 /// The Discord API base URL.
@@ -13,6 +14,20 @@ pub service Rest {
     fn followup(application_id: str, token: str, payload_json: str) -> bool
     /// DELETE `/webhooks/{application_id}/{token}/messages/@original`.
     fn delete_original(application_id: str, token: str) -> bool
+    /// PATCH `/webhooks/{application_id}/{token}/messages/@original` with `payload_json` and
+    /// uploaded files (multipart/form-data).
+    fn edit_original_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool
+    /// POST `/webhooks/{application_id}/{token}` with `payload_json` and uploaded files
+    /// (multipart/form-data).
+    fn followup_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool
+    /// PATCH `/channels/{channel_id}/messages/{message_id}` with the bot token (works after the
+    /// interaction token expires).
+    fn edit_message(bot_token: str, channel_id: str, message_id: str, payload_json: str) -> bool
+    /// DELETE `/channels/{channel_id}/messages/{message_id}` with the bot token.
+    fn delete_message(bot_token: str, channel_id: str, message_id: str) -> bool
+    /// PATCH `/channels/{channel_id}/messages/{message_id}` with the bot token, `payload_json`
+    /// and uploaded files (multipart/form-data).
+    fn edit_message_files(bot_token: str, channel_id: str, message_id: str, payload_json: str, files: Vec<FileUpload>) -> bool
 }
 
 /// The interaction webhook URL: `https://discord.com/api/v10/webhooks/{application_id}/{token}`.
@@ -26,50 +41,188 @@ pub fn rest_original_url(application_id: str, token: str) -> str {
     "${rest_webhook_url(application_id, token)}/messages/@original"
 }
 
+/// The channel message URL for bot-token edits/deletes:
+/// `https://discord.com/api/v10/channels/{channel_id}/messages/{message_id}`.
+pub fn rest_channel_message_url(channel_id: str, message_id: str) -> str {
+    "${REST_BASE}/channels/${channel_id}/messages/${message_id}"
+}
+
 /// Whether a response status is a 2xx success.
 priv fn rest_ok(status: u16) -> bool {
     status >= 200u16 && status < 300u16
 }
 
-/// `Rest` over `http.Client`, using Discord's interaction webhook endpoints. A transport or
-/// non-2xx failure answers `false` (the caller logs/handles it).
+/// Executes `req` and reports a 2xx status; transport and non-2xx failures answer `false`.
+priv fn rest_execute(req: http.ClientRequest) -> bool needs { http.Client } {
+    try {
+        let resp: http.ClientResponse = http.Client.execute(req)?
+        rest_ok(resp.status)
+    } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => false,
+    }
+}
+
+/// Sends a JSON request with no extra headers (interaction webhook requests).
+priv fn rest_json(method: http.Method, url: str, payload_json: str) -> bool needs { http.Client } {
+    let req: http.ClientRequest = http.ClientRequest.new(method, url).with_json_body(payload_json)
+    rest_execute(req)
+}
+
+/// Sends a JSON request with `Authorization` and the standard User-Agent (bot-token channel
+/// message edits).
+priv fn rest_json_with_auth(
+    method: http.Method,
+    url: str,
+    authorization: str,
+    payload_json: str,
+) -> bool needs { http.Client } {
+    try {
+        let req: http.ClientRequest = http.ClientRequest.new(method, url)
+        req = req.with_header("Authorization", authorization)?
+        req = req.with_header("User-Agent", BOT_USER_AGENT)?
+        req = req.with_header("Content-Type", "application/json")?
+        let req: http.ClientRequest = req.with_json_body(payload_json)
+        rest_execute(req)
+    } catch {
+        http.InvalidHeader.EmptyName
+        | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. }
+        | http.InvalidHeader.EmptyBearerToken => false,
+    }
+}
+
+/// Sends `payload_json` + `files` as multipart/form-data. Adds `Authorization` and the standard
+/// User-Agent when `authorization` is non-empty (bot-token channel message edits); webhook
+/// requests use the URL's interaction token instead.
+priv fn rest_multipart(
+    method: http.Method,
+    url: str,
+    authorization: str,
+    payload_json: str,
+    files: Vec<FileUpload>,
+) -> bool needs { http.Client } {
+    let (content_type, body) = encode_multipart_form(payload_json, files)
+    try {
+        let req: http.ClientRequest = http.ClientRequest.new(method, url)
+        req = req.with_header("Content-Type", content_type)?
+        if authorization != "" {
+            req = req.with_header("Authorization", authorization)?
+            req = req.with_header("User-Agent", BOT_USER_AGENT)?
+        }
+        let req: http.ClientRequest = req.with_bytes_body(body)
+        rest_execute(req)
+    } catch {
+        http.InvalidHeader.EmptyName
+        | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. }
+        | http.InvalidHeader.EmptyBearerToken => false,
+    }
+}
+
+/// Queues a multipart request through [[HostCalls]]; empty files fall back to a JSON request.
+/// shortcut: the host seam carries one file per request (`files[0]`); use `Rest.Http` for
+/// multiple files.
+priv fn host_request_files(
+    method: str,
+    url: str,
+    files: Vec<FileUpload>,
+    authorization: str,
+    payload_json: str,
+) -> bool needs { HostCalls } {
+    if files.len() == 0u64 {
+        if authorization == "" {
+            HostCalls.rest_request(method, url, payload_json)
+        } else {
+            HostCalls.rest_request_auth(method, url, authorization, payload_json)
+        }
+        return true
+    }
+    HostCalls.rest_request_files(
+        method,
+        url,
+        authorization,
+        payload_json,
+        files[0].filename,
+        files[0].content_type,
+        files[0].data,
+    )
+    true
+}
+
+/// `Rest` over `http.Client`, using Discord's interaction webhook endpoints and the
+/// bot-token channel message endpoints. A transport, invalid-header or non-2xx failure answers
+/// `false` (the caller logs/handles it).
 pub layer Rest.Http: Rest needs { http.Client } {
     fn edit_original(application_id: str, token: str, payload_json: str) -> bool {
         let req: http.ClientRequest = http.ClientRequest.patch(rest_original_url(application_id, token))
             .with_json_body(payload_json)
-        try {
-            let resp: http.ClientResponse = http.Client.execute(req)?
-            rest_ok(resp.status)
-        } catch {
-            http.ClientError.Request { .. } | http.ClientError.Response { .. } => false,
-        }
+        rest_execute(req)
     }
 
     fn followup(application_id: str, token: str, payload_json: str) -> bool {
         let req: http.ClientRequest = http.ClientRequest.post(rest_webhook_url(application_id, token))
             .with_json_body(payload_json)
-        try {
-            let resp: http.ClientResponse = http.Client.execute(req)?
-            rest_ok(resp.status)
-        } catch {
-            http.ClientError.Request { .. } | http.ClientError.Response { .. } => false,
-        }
+        rest_execute(req)
     }
 
     fn delete_original(application_id: str, token: str) -> bool {
         let req: http.ClientRequest = http.ClientRequest.delete(rest_original_url(application_id, token))
-        try {
-            let resp: http.ClientResponse = http.Client.execute(req)?
-            rest_ok(resp.status)
-        } catch {
-            http.ClientError.Request { .. } | http.ClientError.Response { .. } => false,
+        rest_execute(req)
+    }
+
+    fn edit_original_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool {
+        let url: str = rest_original_url(application_id, token)
+        if files.len() == 0u64 {
+            return rest_json(.Patch, url, payload_json)
         }
+        rest_multipart(.Patch, url, "", payload_json, files)
+    }
+
+    fn followup_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool {
+        let url: str = rest_webhook_url(application_id, token)
+        if files.len() == 0u64 {
+            return rest_json(.Post, url, payload_json)
+        }
+        rest_multipart(.Post, url, "", payload_json, files)
+    }
+
+    fn edit_message(bot_token: str, channel_id: str, message_id: str, payload_json: str) -> bool {
+        rest_json_with_auth(
+            .Patch,
+            rest_channel_message_url(channel_id, message_id),
+            "Bot ${bot_token}",
+            payload_json,
+        )
+    }
+
+    fn delete_message(bot_token: str, channel_id: str, message_id: str) -> bool {
+        let url: str = rest_channel_message_url(channel_id, message_id)
+        try {
+            let req: http.ClientRequest = http.ClientRequest.delete(url)
+                .with_header("Authorization", "Bot ${bot_token}")?
+                .with_header("User-Agent", BOT_USER_AGENT)?
+            rest_execute(req)
+        } catch {
+            http.InvalidHeader.EmptyName
+            | http.InvalidHeader.BadNameByte { .. }
+            | http.InvalidHeader.BadValueByte { .. }
+            | http.InvalidHeader.EmptyBearerToken => false,
+        }
+    }
+
+    fn edit_message_files(bot_token: str, channel_id: str, message_id: str, payload_json: str, files: Vec<FileUpload>) -> bool {
+        let url: str = rest_channel_message_url(channel_id, message_id)
+        let authorization: str = "Bot ${bot_token}"
+        if files.len() == 0u64 {
+            return rest_json_with_auth(.Patch, url, authorization, payload_json)
+        }
+        rest_multipart(.Patch, url, authorization, payload_json, files)
     }
 }
 
-/// `Rest` over [[HostCalls]] for wasm hosts: each call queues the outbound request with
-/// `host_rest_request` and answers `true` (the JS glue performs the `fetch` after the wasm call
-/// returns, so its status is not known here).
+/// `Rest` over [[HostCalls]] for wasm hosts: each call queues the outbound request through the
+/// host seam and answers `true` (the JS glue performs the `fetch` after the wasm call returns, so
+/// its status is not known here).
 pub layer Rest.Host: Rest needs { HostCalls } {
     fn edit_original(application_id: str, token: str, payload_json: str) -> bool {
         HostCalls.rest_request("PATCH", rest_original_url(application_id, token), payload_json)
@@ -84,5 +237,43 @@ pub layer Rest.Host: Rest needs { HostCalls } {
     fn delete_original(application_id: str, token: str) -> bool {
         HostCalls.rest_request("DELETE", rest_original_url(application_id, token), "")
         true
+    }
+
+    fn edit_original_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool {
+        host_request_files("PATCH", rest_original_url(application_id, token), files, "", payload_json)
+    }
+
+    fn followup_files(application_id: str, token: str, payload_json: str, files: Vec<FileUpload>) -> bool {
+        host_request_files("POST", rest_webhook_url(application_id, token), files, "", payload_json)
+    }
+
+    fn edit_message(bot_token: str, channel_id: str, message_id: str, payload_json: str) -> bool {
+        HostCalls.rest_request_auth(
+            "PATCH",
+            rest_channel_message_url(channel_id, message_id),
+            "Bot ${bot_token}",
+            payload_json,
+        )
+        true
+    }
+
+    fn delete_message(bot_token: str, channel_id: str, message_id: str) -> bool {
+        HostCalls.rest_request_auth(
+            "DELETE",
+            rest_channel_message_url(channel_id, message_id),
+            "Bot ${bot_token}",
+            "",
+        )
+        true
+    }
+
+    fn edit_message_files(bot_token: str, channel_id: str, message_id: str, payload_json: str, files: Vec<FileUpload>) -> bool {
+        host_request_files(
+            "PATCH",
+            rest_channel_message_url(channel_id, message_id),
+            files,
+            "Bot ${bot_token}",
+            payload_json,
+        )
     }
 }

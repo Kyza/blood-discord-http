@@ -298,6 +298,54 @@ test "Rest.Http returns false on transport failure and non-2xx status" {
     }
 }
 
+test "Update.Followup with files posts multipart/form-data through Rest.followup_files" {
+    provide {
+        std.Log.Null,
+        discord_http.Rest.Http,
+        discord_http.Store.Memory,
+        std.sys.Clock.Fixed,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{\"id\":\"1\"}")
+        let interaction: Interaction = std.json.decode<Interaction>(r#"{"id":"123","application_id":"222","type":2,"token":"tok","channel_id":"444","user":{"id":"u1","username":"tester"},"data":{"id":"900","name":"demo","type":1,"options":[]}}"#)?
+        let config: Config = Config {
+            public_key: PublicKey { key: std.crypto.ed25519_public([7u8; 32]) },
+            application_id: "222",
+        }
+        let reply: Reply = Reply.text("hi").with_file(FileUpload {
+            filename: "pod_0.webp",
+            content_type: "image/webp",
+            data: std.bytes.of_str("WEBP"),
+        })
+        let res: http.Response = apply_followup<DemoState>(
+            interaction,
+            config,
+            Option<ViewRecord>.None,
+            DemoState {},
+            reply,
+            false,
+        )
+        assert res.status == 200u16
+        match res.body {
+            .Text(text) => assert text == "{\"type\":5}",
+            _ => assert false,
+        }
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Post
+        assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok"
+        assert reqs[0].headers.get("Content-Type") == Option<str>.Some("multipart/form-data; boundary=----blood-discord-http-boundary")
+        match reqs[0].body.clone() {
+            .Bytes { data } => {
+                let text: str = std.text.from_utf8_lossy(data.view_of())
+                assert text.contains("\r\n\r\n{\"content\":\"hi\",\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}\r\n")
+                assert text.contains("name=\"files[0]\"; filename=\"pod_0.webp\"")
+            }
+            _ => assert false,
+        }
+    }
+}
+
 // ── Runtime configuration wiring ─────────────────────────────────────────────────────────
 
 test "App routes on config.endpoint_path and answers unmatched paths with 404" {

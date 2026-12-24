@@ -103,3 +103,103 @@ test "Reply.to_response returns 200 application/json with the reply body" {
     assert pong.content_type == "application/json"
     assert pong.body == http.Body.Text("{\"type\":1}")
 }
+
+priv fn upload(filename: str, description: str, content_type: str, data: Vec<u8>) -> FileUpload {
+    FileUpload {
+        filename: filename.clone(),
+        description: description.clone(),
+        content_type: content_type.clone(),
+        data: data.clone(),
+    }
+}
+
+priv fn response_bytes(res: http.Response) -> Vec<u8> {
+    match res.body {
+        .Bytes(bytes) => bytes.clone(),
+        _ => [],
+    }
+}
+
+test "MessageData.to_json emits attachments for files and omits empty descriptions" {
+    let with_description: MessageData = MessageData { content: .Some("hi") }
+        .with_file(upload("pod_0.webp", "Wolfram image", "image/webp", std.bytes.of_str("WEBP")))
+    assert with_description.to_json() == "{\"content\":\"hi\",\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\",\"description\":\"Wolfram image\"}]}"
+    let no_description: MessageData = MessageData {}
+        .with_file(upload("a.txt", "", "text/plain", std.bytes.of_str("A")))
+        .with_file(upload("b.txt", "second", "text/plain", std.bytes.of_str("B")))
+    assert no_description.to_json() == "{\"attachments\":[{\"id\":0,\"filename\":\"a.txt\"},{\"id\":1,\"filename\":\"b.txt\",\"description\":\"second\"}]}"
+    // The rest of the message data serialization is unchanged.
+    let components: Vec<std.json.Value> = [
+        json_component("{\"type\":10,\"content\":\"Hello\"}")
+    ]
+    let embeds: Vec<std.json.Value> = [
+        json_component("{\"title\":\"Embed\"}")
+    ]
+    let full: MessageData = MessageData {
+        content: .Some("hi"),
+        flags: FLAG_IS_COMPONENTS_V2,
+        components,
+        embeds,
+    }.with_file(upload("c.png", "", "image/png", std.bytes.of_str("C")))
+    assert full.to_json() == "{\"content\":\"hi\",\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"Hello\"}],\"embeds\":[{\"title\":\"Embed\"}],\"attachments\":[{\"id\":0,\"filename\":\"c.png\"}]}"
+}
+
+test "Reply.with_file and Reply.files add and read files without changing JSON" {
+    let reply: Reply = Reply.text("hi")
+        .with_file(upload("pod_0.webp", "Wolfram image", "image/webp", std.bytes.of_str("WEBP")))
+        .with_file(upload("pod_1.webp", "", "image/webp", std.bytes.of_str("WEBP2")))
+    assert reply.to_json() == "{\"type\":4,\"data\":{\"content\":\"hi\",\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\",\"description\":\"Wolfram image\"},{\"id\":1,\"filename\":\"pod_1.webp\"}]}}"
+    let files: Vec<FileUpload> = Reply.files(reply)
+    assert files.len() == 2u64
+    assert files[0].filename == "pod_0.webp"
+    assert files[1].filename == "pod_1.webp"
+    assert files[1].data.len() == 5u64
+    assert Reply.files(Reply.pong()).len() == 0u64
+    // Adding a file to a non-message reply turns it into a type 4 message reply.
+    let converted: Reply = Reply.pong().with_file(upload("a.png", "", "image/png", std.bytes.of_str("A")))
+    assert converted.kind is .ChannelMessageWithSource
+    assert converted.to_json() == "{\"type\":4,\"data\":{\"attachments\":[{\"id\":0,\"filename\":\"a.png\"}]}}"
+}
+
+test "Reply.to_response with one file returns multipart/form-data with payload_json and files[0]" {
+    let reply: Reply = Reply.text("hi")
+        .with_file(upload("pod_0.webp", "Wolfram image", "image/webp", std.bytes.of_str("WEBP")))
+    let res: http.Response = reply.to_response()
+    assert res.status == 200u16
+    assert res.content_type == "multipart/form-data; boundary=----blood-discord-http-boundary"
+    assert res.headers == ""
+    let body: Vec<u8> = response_bytes(res)
+    assert body.len() > 0u64
+    let text: str = std.text.from_utf8_lossy(body.view_of())
+    assert text.starts_with("------blood-discord-http-boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n")
+    assert text.contains("\r\n\r\n{\"type\":4,\"data\":{\"content\":\"hi\",\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\",\"description\":\"Wolfram image\"}]}}\r\n")
+    assert text.contains("\r\n------blood-discord-http-boundary\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"pod_0.webp\"\r\nContent-Type: image/webp\r\n\r\nWEBP\r\n")
+    assert text.ends_with("------blood-discord-http-boundary--\r\n")
+}
+
+test "Reply.to_response with multiple files includes every files[n] part" {
+    let files: Vec<FileUpload> = [
+        upload("pod_0.webp", "", "image/webp", std.bytes.of_str("ONE")),
+        upload("pod_1.webp", "second", "image/webp", std.bytes.of_str("TWO")),
+    ]
+    let reply: Reply = view_reply_with_files(discord_http.view().text("Wolfram"), "77", files)
+    assert reply.kind is .ChannelMessageWithSource
+    let res: http.Response = reply.to_response()
+    assert res.status == 200u16
+    assert res.content_type == "multipart/form-data; boundary=----blood-discord-http-boundary"
+    let text: str = std.text.from_utf8_lossy(response_bytes(res).view_of())
+    assert text.contains("\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"},{\"id\":1,\"filename\":\"pod_1.webp\",\"description\":\"second\"}]")
+    assert text.contains("name=\"files[0]\"; filename=\"pod_0.webp\"\r\nContent-Type: image/webp\r\n\r\nONE\r\n")
+    assert text.contains("name=\"files[1]\"; filename=\"pod_1.webp\"\r\nContent-Type: image/webp\r\n\r\nTWO\r\n")
+    assert Reply.files(reply).len() == 2u64
+}
+
+test "view_reply_with_files keeps the view components and flags" {
+    let files: Vec<FileUpload> = [
+        upload("pod_0.webp", "", "image/webp", std.bytes.of_str("WEBP"))
+    ]
+    let reply: Reply = view_reply_with_files(discord_http.view().media_gallery(["attachment://pod_0.webp"]), "77", files)
+    let json: str = reply.to_json()
+    assert json.starts_with("{\"type\":4,\"data\":{\"flags\":32768,\"components\":[{\"type\":12,\"items\":[{\"media\":{\"url\":\"attachment://pod_0.webp\"}}]}]")
+    assert json.contains(",\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}")
+}

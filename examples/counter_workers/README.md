@@ -20,7 +20,9 @@ examples/counter_workers/
 Commands in the bot: `/counter start:<i64>` renders `**Counter**`, `Count: N` and the
 `+1` / `-1` / `Reset` / `Rename` buttons; `Rename` opens a modal whose `Title` input renames the
 counter; `/slow url:<str>` is `background: true` (answers type 5, then edits the original message
-from the background handler).
+from the background handler); `/upload` returns an `Update.Followup` carrying a `Reply.with_file`
+file, so the host bridge queues a multipart `POST` that the JS glue sends as `FormData` with
+`payload_json` + `files[0]`.
 
 ## Build the wasm
 
@@ -34,7 +36,7 @@ BLOOD_WASM_LD=/home/kyza/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/
 ```
 
 `--emit cdylib` is required: a plain exe build drops every `@export`. The current build is
-1,032,448 bytes raw (333,885 bytes with `gzip -9 -n`).
+1,078,652 bytes raw (351,956 bytes with `gzip -9 -n`).
 
 ## Exports and ABI
 
@@ -91,17 +93,25 @@ env.host_now_ns:             func () -> i64                          (u64 BigInt
 env.host_store_put:          func (i32, i32, i32, i32, i64) -> void (key ptr/len, value ptr/len, ttl_ns)
 env.host_store_delete:       func (i32, i32) -> void                 (key ptr/len)
 env.host_rest_request:       func (i32, i32, i32, i32, i32, i32) -> void (method, url, body ptr/len)
+env.host_rest_request_auth:  func (8 x i32) -> void                  (method, url, authorization, body ptr/len)
+env.host_rest_request_files: func (14 x i32) -> void                 (method, url, authorization, payload_json, filename, content_type, data ptr/len)
 env.host_background_submit:  func (i32, i32) -> void                 (interaction JSON ptr/len)
 ```
 
-Slices are `(ptr, len)` and the glue copies the text out while the import runs. Every import
-only records an effect in the current wasm call:
+Slices are `(ptr, len)` and the glue copies the text/bytes out while the import runs. Every
+import only records an effect in the current wasm call:
 
 - `host_now_ns` -> `BigInt(Date.now()) * 1_000_000n` (the library provides `discord_http.HostClock`
   over it because 0.0.20's `Clock.Live.now`/`wall` return 0 on wasm and `sleep`/`zone_offset`
   do not link there).
 - `host_store_put` / `host_store_delete` -> pending KV writes/deletes.
 - `host_rest_request` -> queued outbound `fetch()` (method, URL, JSON body).
+- `host_rest_request_auth` -> queued outbound `fetch()` with an `Authorization` header (used by
+  `Rest.edit_message`/`delete_message`, `PATCH`/`DELETE /channels/{channel_id}/messages/{id}`).
+- `host_rest_request_files` -> queued outbound `fetch()` with a `FormData` body (`payload_json`
+  text + a `files[0]` `Blob` with `filename` and `content_type`) and an optional `Authorization`
+  header (used by `Rest.edit_original_files`, `followup_files` and `edit_message_files`; one file
+  per request, `files[0]`).
 - `host_background_submit` -> queued background interaction JSON.
 
 After the wasm call returns, the glue awaits the KV puts/deletes and the `fetch()` calls.
@@ -202,7 +212,9 @@ recorder, and signs requests with Node Web Crypto Ed25519. It covers:
 - invalid signature -> 401 `invalid request signature`;
 - missing and preloaded-but-expired state -> ephemeral `This interaction expired.`;
 - background `/slow` -> type 5 immediately, then `ctx.waitUntil` runs `handle_background`, which
-  writes KV and queues `PATCH /webhooks/222/tok/messages/@original` with the rendered view.
+  writes KV and queues `PATCH /webhooks/222/tok/messages/@original` with the rendered view;
+- `/upload` -> type 5 followup and a queued `POST /webhooks/222/tok` whose `FormData` body carries
+  `payload_json` (with `attachments`) and `files[0]` (`pod_0.webp`, `image/webp`, bytes).
 
 ## Limits
 

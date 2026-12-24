@@ -7,6 +7,8 @@ priv shareable service HostProbe {
     fn puts() -> Vec<str>
     fn deletes() -> Vec<str>
     fn requests() -> Vec<str>
+    fn auths() -> Vec<str>
+    fn files() -> Vec<str>
     fn backgrounds() -> Vec<str>
     fn now() -> u64
 }
@@ -16,6 +18,8 @@ priv layer HostProbeMem: HostCalls, HostProbe {
     let puts_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
     let deletes_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
     let requests_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
+    let auth_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
+    let file_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
     let backgrounds_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
 
     fn now_ns() -> u64 { 1234567890123u64 }
@@ -36,6 +40,26 @@ priv layer HostProbeMem: HostCalls, HostProbe {
         })
     }
 
+    fn rest_request_auth(method: str, url: str, authorization: str, body: str) {
+        auth_log.with(|mut v: Vec<str>| -> () {
+            v.push("${method}|${url}|${authorization}|${body}")
+        })
+    }
+
+    fn rest_request_files(
+        method: str,
+        url: str,
+        authorization: str,
+        payload_json: str,
+        filename: str,
+        content_type: str,
+        data: Vec<u8>,
+    ) {
+        file_log.with(|mut v: Vec<str>| -> () {
+            v.push("${method}|${url}|${authorization}|${payload_json}|${filename}|${content_type}|${data.len()}")
+        })
+    }
+
     fn background_submit(interaction_json: str) {
         backgrounds_log.with(|mut v: Vec<str>| -> () { v.push(interaction_json.clone()) })
     }
@@ -43,6 +67,8 @@ priv layer HostProbeMem: HostCalls, HostProbe {
     fn puts() -> Vec<str> { puts_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
     fn deletes() -> Vec<str> { deletes_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
     fn requests() -> Vec<str> { requests_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
+    fn auths() -> Vec<str> { auth_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
+    fn files() -> Vec<str> { file_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
     fn backgrounds() -> Vec<str> { backgrounds_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
     fn now() -> u64 { 1234567890123u64 }
 }
@@ -110,6 +136,52 @@ test "Rest.Host queues edit_original, followup and delete_original through HostC
         assert reqs[0] == "PATCH|https://discord.com/api/v10/webhooks/222/tok/messages/@original|{\"content\":\"edited\"}"
         assert reqs[1] == "POST|https://discord.com/api/v10/webhooks/222/tok|{\"content\":\"followup\"}"
         assert reqs[2] == "DELETE|https://discord.com/api/v10/webhooks/222/tok/messages/@original|"
+    }
+}
+
+test "Rest.Host queues bot-token message edits and multipart file requests through HostCalls" {
+    provide {
+        HostProbeMem,
+        discord_http.Rest = discord_http.Rest.Host,
+    } {
+        let files: Vec<FileUpload> = [
+            FileUpload { filename: "pod_0.webp", content_type: "image/webp", data: std.bytes.of_str("WEBP") },
+        ]
+        let payload: str = "{\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}"
+        assert discord_http.Rest.edit_message("bot-token", "444", "555", "{\"content\":\"edited\"}")
+        assert discord_http.Rest.delete_message("bot-token", "444", "555")
+        assert discord_http.Rest.edit_original_files("222", "tok", payload, files)
+        assert discord_http.Rest.followup_files("222", "tok", payload, files)
+        assert discord_http.Rest.edit_message_files("bot-token", "444", "555", payload, files)
+        let auths: Vec<str> = HostProbe.auths()
+        assert auths.len() == 2u64
+        assert auths[0] == "PATCH|https://discord.com/api/v10/channels/444/messages/555|Bot bot-token|{\"content\":\"edited\"}"
+        assert auths[1] == "DELETE|https://discord.com/api/v10/channels/444/messages/555|Bot bot-token|"
+        let file_reqs: Vec<str> = HostProbe.files()
+        assert file_reqs.len() == 3u64
+        assert file_reqs[0] == "PATCH|https://discord.com/api/v10/webhooks/222/tok/messages/@original||{\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}|pod_0.webp|image/webp|4"
+        assert file_reqs[1] == "POST|https://discord.com/api/v10/webhooks/222/tok||{\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}|pod_0.webp|image/webp|4"
+        assert file_reqs[2] == "PATCH|https://discord.com/api/v10/channels/444/messages/555|Bot bot-token|{\"attachments\":[{\"id\":0,\"filename\":\"pod_0.webp\"}]}|pod_0.webp|image/webp|4"
+    }
+}
+
+test "Rest.Host file requests fall back to JSON with no files and send files[0] for multiple" {
+    provide {
+        HostProbeMem,
+        discord_http.Rest = discord_http.Rest.Host,
+    } {
+        assert discord_http.Rest.edit_original_files("222", "tok", "{\"content\":\"none\"}", [])
+        let two: Vec<FileUpload> = [
+            FileUpload { filename: "first.webp", content_type: "image/webp", data: std.bytes.of_str("AA") },
+            FileUpload { filename: "second.webp", content_type: "image/webp", data: std.bytes.of_str("BB") },
+        ]
+        assert discord_http.Rest.followup_files("222", "tok", "{\"attachments\":[]}", two)
+        let reqs: Vec<str> = HostProbe.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0] == "PATCH|https://discord.com/api/v10/webhooks/222/tok/messages/@original|{\"content\":\"none\"}"
+        let file_reqs: Vec<str> = HostProbe.files()
+        assert file_reqs.len() == 1u64
+        assert file_reqs[0] == "POST|https://discord.com/api/v10/webhooks/222/tok||{\"attachments\":[]}|first.webp|image/webp|2"
     }
 }
 

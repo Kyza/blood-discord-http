@@ -13,6 +13,8 @@
 //   host_store_put(key, value, ttl_ns)
 //   host_store_delete(key)
 //   host_rest_request(method, url, body)
+//   host_rest_request_auth(method, url, authorization, body)
+//   host_rest_request_files(method, url, authorization, payload_json, filename, content_type, data)
 //   host_background_submit(interaction_json)
 // Every host call only records an effect: the async KV / fetch work runs after wasm returns.
 
@@ -32,6 +34,9 @@ export function createWorker(wasmModule, initialOut = INITIAL_OUT) {
 
   const readText = (ptr, len) =>
     decoder.decode(new Uint8Array(memory(), ptr >>> 0, len >>> 0));
+
+  const readBytes = (ptr, len) =>
+    new Uint8Array(memory(), ptr >>> 0, len >>> 0).slice();
 
   const alloc = (size, align) => instance.exports.blood_alloc(size, align) >>> 0;
 
@@ -60,7 +65,42 @@ export function createWorker(wasmModule, initialOut = INITIAL_OUT) {
         call.requests.push({
           method: readText(methodPtr, methodLen),
           url: readText(urlPtr, urlLen),
+          authorization: "",
           body: readText(bodyPtr, bodyLen),
+        });
+      },
+      host_rest_request_auth(methodPtr, methodLen, urlPtr, urlLen, authPtr, authLen, bodyPtr, bodyLen) {
+        call.requests.push({
+          method: readText(methodPtr, methodLen),
+          url: readText(urlPtr, urlLen),
+          authorization: readText(authPtr, authLen),
+          body: readText(bodyPtr, bodyLen),
+        });
+      },
+      host_rest_request_files(
+        methodPtr,
+        methodLen,
+        urlPtr,
+        urlLen,
+        authPtr,
+        authLen,
+        payloadPtr,
+        payloadLen,
+        filenamePtr,
+        filenameLen,
+        contentTypePtr,
+        contentTypeLen,
+        dataPtr,
+        dataLen,
+      ) {
+        call.requests.push({
+          method: readText(methodPtr, methodLen),
+          url: readText(urlPtr, urlLen),
+          authorization: readText(authPtr, authLen),
+          payloadJson: readText(payloadPtr, payloadLen),
+          filename: readText(filenamePtr, filenameLen),
+          contentType: readText(contentTypePtr, contentTypeLen),
+          data: readBytes(dataPtr, dataLen),
         });
       },
       host_background_submit(jsonPtr, jsonLen) {
@@ -161,9 +201,23 @@ export function createWorker(wasmModule, initialOut = INITIAL_OUT) {
     }
     for (const request of effects.requests) {
       const init = { method: request.method };
-      if (request.body.length > 0) {
-        init.headers = { "content-type": "application/json" };
+      const headers = {};
+      if (request.authorization.length > 0) {
+        headers["authorization"] = request.authorization;
+      }
+      if (request.data !== undefined) {
+        const form = new FormData();
+        form.append("payload_json", request.payloadJson);
+        const type =
+          request.contentType.length > 0 ? request.contentType : "application/octet-stream";
+        form.append("files[0]", new Blob([request.data], { type }), request.filename);
+        init.body = form;
+      } else if (request.body.length > 0) {
+        headers["content-type"] = "application/json";
         init.body = request.body;
+      }
+      if (Object.keys(headers).length > 0) {
+        init.headers = headers;
       }
       const response = await fetch(request.url, init);
       if (!response.ok) {

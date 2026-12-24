@@ -14,6 +14,19 @@ pub shareable service HostCalls {
     fn store_delete(key: str)
     /// Queues an outbound HTTP request (`method`, `url`, `body`).
     fn rest_request(method: str, url: str, body: str)
+    /// Queues an outbound HTTP request with an `Authorization` header value (`""` = none).
+    fn rest_request_auth(method: str, url: str, authorization: str, body: str)
+    /// Queues an outbound multipart/form-data request carrying `payload_json` and one file
+    /// (`authorization` `""` = interaction webhook, `Bot <token>` = channel message).
+    fn rest_request_files(
+        method: str,
+        url: str,
+        authorization: str,
+        payload_json: str,
+        filename: str,
+        content_type: str,
+        data: Vec<u8>,
+    )
     /// Queues a background interaction (raw interaction JSON) for a second wasm call.
     fn background_submit(interaction_json: str)
 }

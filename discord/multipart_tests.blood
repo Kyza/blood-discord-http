@@ -1,0 +1,121 @@
+/// Tests for multipart/form-data encoding and `FileUpload`.
+namespace discord_http
+
+priv const BASE: str = "----blood-discord-http-boundary"
+
+test "FileUpload defaults are empty" {
+    let f: FileUpload = FileUpload {}
+    assert f.filename == ""
+    assert f.description == ""
+    assert f.content_type == ""
+    assert f.data.len() == 0u64
+}
+
+test "multipart_boundary uses the base string when it is free" {
+    let files: Vec<FileUpload> = [
+        FileUpload { filename: "a.txt", content_type: "text/plain", data: std.bytes.of_str("hi") }
+    ]
+    assert multipart_boundary("{\"content\":\"hi\"}", files) == BASE
+    assert multipart_boundary("{}", []) == BASE
+}
+
+test "multipart_boundary avoids the payload and every file's data, name and content type" {
+    let payload: str = "{\"content\":\"has ${BASE} inside\"}"
+    assert multipart_boundary(payload, []) == "${BASE}1"
+    let data: Vec<u8> = b"x----blood-discord-http-boundary1y"
+    let files: Vec<FileUpload> = [
+        FileUpload { filename: "a.bin", content_type: "application/octet-stream", data }
+    ]
+    assert multipart_boundary("{}", files) == "${BASE}2"
+    let named: Vec<FileUpload> = [
+        FileUpload { filename: "${BASE}${BASE}1${BASE}2.bin", content_type: "application/octet-stream", data: std.bytes.of_str("x") }
+    ]
+    assert multipart_boundary("{}", named) == "${BASE}3"
+    let typed: Vec<FileUpload> = [
+        FileUpload { filename: "a.bin", content_type: "image/${BASE}${BASE}1${BASE}2${BASE}3", data: std.bytes.of_str("x") }
+    ]
+    assert multipart_boundary("{}", typed) == "${BASE}4"
+}
+
+test "encode_multipart_form writes exact bytes for payload_json and one file" {
+    let data: Vec<u8> = b"\x00\x01\xff"
+    let files: Vec<FileUpload> = [
+        FileUpload {
+            filename: "pod_0.webp",
+            description: "not in the multipart part",
+            content_type: "image/webp",
+            data,
+        }
+    ]
+    let (content_type, body) = encode_multipart_form("{\"content\":\"hi\"}", files)
+    assert content_type == "multipart/form-data; boundary=${BASE}"
+
+    let want: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    want.push_str("--${BASE}\r\n")
+    want.push_str("Content-Disposition: form-data; name=\"payload_json\"\r\n")
+    want.push_str("Content-Type: application/json\r\n")
+    want.push_str("\r\n")
+    want.push_str("{\"content\":\"hi\"}")
+    want.push_str("\r\n")
+    want.push_str("--${BASE}\r\n")
+    want.push_str("Content-Disposition: form-data; name=\"files[0]\"; filename=\"pod_0.webp\"\r\n")
+    want.push_str("Content-Type: image/webp\r\n")
+    want.push_str("\r\n")
+    want.push_bytes(b"\x00\x01\xff")
+    want.push_str("\r\n")
+    want.push_str("--${BASE}--\r\n")
+    assert std.bytes.eq(body.view_of(), want.view_of())
+}
+
+test "encode_multipart_form writes multiple files in order and escapes header params" {
+    let files: Vec<FileUpload> = [
+        FileUpload { filename: "a \"1\".webp", content_type: "image/webp", data: b"AA" },
+        FileUpload { filename: "b\r\n.png", content_type: "", data: b"BB" },
+    ]
+    let (content_type, body) = encode_multipart_form("{\"attachments\":[]}", files)
+    assert content_type == "multipart/form-data; boundary=${BASE}"
+
+    let want: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    want.push_str("--${BASE}\r\n")
+    want.push_str("Content-Disposition: form-data; name=\"payload_json\"\r\n")
+    want.push_str("Content-Type: application/json\r\n")
+    want.push_str("\r\n")
+    want.push_str("{\"attachments\":[]}")
+    want.push_str("\r\n")
+    want.push_str("--${BASE}\r\n")
+    want.push_str("Content-Disposition: form-data; name=\"files[0]\"; filename=\"a %221%22.webp\"\r\n")
+    want.push_str("Content-Type: image/webp\r\n")
+    want.push_str("\r\n")
+    want.push_bytes(b"AA")
+    want.push_str("\r\n")
+    want.push_str("--${BASE}\r\n")
+    want.push_str("Content-Disposition: form-data; name=\"files[1]\"; filename=\"b%0D%0A.png\"\r\n")
+    want.push_str("Content-Type: application/octet-stream\r\n")
+    want.push_str("\r\n")
+    want.push_bytes(b"BB")
+    want.push_str("\r\n")
+    want.push_str("--${BASE}--\r\n")
+    assert std.bytes.eq(body.view_of(), want.view_of())
+}
+
+test "encode_multipart_form with no files still writes payload_json and closing boundary" {
+    let (content_type, body) = encode_multipart_form("{}", [])
+    assert content_type == "multipart/form-data; boundary=${BASE}"
+    let want: str = "--${BASE}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{}\r\n--${BASE}--\r\n"
+    assert std.bytes.eq(body.view_of(), want)
+}
+
+test "encode_multipart_form picks a boundary absent from the payload" {
+    let payload: str = "{\"content\":\"${BASE}\"}"
+    let files: Vec<FileUpload> = [
+        FileUpload { filename: "x.webp", content_type: "image/webp", data: b"data" }
+    ]
+    let (content_type, body) = encode_multipart_form(payload, files)
+    assert content_type == "multipart/form-data; boundary=${BASE}1"
+    let payload_at: u64 = std.bytes.find(body.view_of(), 0u64, body.len(), payload)
+    assert payload_at < body.len()
+    let head: str = "--${BASE}1\r\n"
+    assert std.bytes.find(body.view_of(), 0u64, body.len(), head) == 0u64
+    let tail: str = "\r\n--${BASE}1--\r\n"
+    assert std.bytes.find(body.view_of(), 0u64, body.len(), tail) == body.len() - tail.len()
+}

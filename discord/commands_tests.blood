@@ -120,6 +120,51 @@ pub layer ManifestUi.Live: ManifestUi {
     }
 }
 
+// ── Manifest scope attributes fixture ──────────────────────────────────────────────────────
+
+@derive(discord_http.Commands)
+pub service ScopedUi {
+    @discord_http.command(description: "User install only", integration_types: "1", contexts: "0,1,2")
+    fn install() -> ManifestState
+
+    @discord_http.command(description: "Both installs", integration_types: "0,1", contexts: "0")
+    fn both() -> ManifestState
+
+    @discord_http.command(description: "Grouped", group: "admin", integration_types: "1")
+    fn member() -> ManifestState
+
+    @discord_http.user_command(integration_types: "1", contexts: "0,1,2")
+    fn inspect(target: discord_http.User) -> discord_http.Update<ManifestState>
+
+    @discord_http.message_command(name: "Quote", integration_types: "1")
+    fn quote(target: discord_http.Message) -> discord_http.Update<ManifestState>
+
+    @discord_http.render
+    fn view(state: ManifestState) -> discord_http.View
+
+    @discord_http.update
+    fn update(state: ManifestState, event: ManifestEvent) -> discord_http.Update<ManifestState>
+}
+
+pub layer ScopedUi.Live: ScopedUi {
+    fn install() -> ManifestState { ManifestState { value: "install" } }
+    fn both() -> ManifestState { ManifestState { value: "both" } }
+    fn member() -> ManifestState { ManifestState { value: "member" } }
+    fn inspect(target: discord_http.User) -> discord_http.Update<ManifestState> {
+        discord_http.Update.Render { state: ManifestState { value: target.id.clone() } }
+    }
+    fn quote(target: discord_http.Message) -> discord_http.Update<ManifestState> {
+        discord_http.Update.Render { state: ManifestState { value: target.id.clone() } }
+    }
+    fn view(state: ManifestState) -> discord_http.View {
+        discord_http.view().text(state.value)
+    }
+    fn update(state: ManifestState, event: ManifestEvent) -> discord_http.Update<ManifestState> {
+        let _ = event
+        discord_http.Update.Render { state: state.clone() }
+    }
+}
+
 // ── Runtime fixture ───────────────────────────────────────────────────────────────────────
 
 /// Failure raised by the failing demo handlers.
@@ -417,6 +462,11 @@ priv fn demo_post(body: str) -> http.Response needs { http.App } {
 test "Commands manifest emits exact JSON for typed options, choices, groups and context menus" {
     let want: str = r#"[{"name":"typed","type":1,"description":"Typed options","options":[{"type":3,"name":"text","description":"Text","required":true,"min_length":1,"max_length":10},{"type":4,"name":"count","description":"Count","required":true,"min_value":0,"max_value":10},{"type":10,"name":"ratio","description":"Ratio","required":true},{"type":5,"name":"flag","description":"Flag","required":true},{"type":6,"name":"target","description":"Target","required":true},{"type":7,"name":"channel","description":"Channel","required":true},{"type":8,"name":"role","description":"Role","required":true},{"type":9,"name":"mention","description":"Mentionable","required":true},{"type":11,"name":"file","description":"File","required":true},{"type":3,"name":"mode","description":"Mode","required":true,"choices":[{"name":"Fast","value":"Fast"},{"name":"Slow","value":"Slow"}]},{"type":3,"name":"note","description":"Note"}]},{"name":"weather","type":1,"description":"Weather","options":[{"type":3,"name":"city","description":"City","required":true,"autocomplete":true}]},{"name":"admin","type":1,"description":"admin","options":[{"name":"ban","type":1,"description":"Ban a user","options":[{"type":6,"name":"target","description":"Target","required":true}]},{"name":"kick","type":1,"description":"Kick a user","options":[{"type":6,"name":"target","description":"Target","required":true},{"type":3,"name":"reason","description":"Reason"}]}]},{"name":"renamed","type":1,"description":"Renamed command","options":[]},{"name":"inspect","type":2},{"name":"Quote Message","type":3}]"#
     assert ManifestUi.manifest() == want
+}
+
+test "Commands manifest emits integration_types and contexts arrays when present" {
+    let want: str = r#"[{"name":"install","type":1,"description":"User install only","options":[],"integration_types":[1],"contexts":[0,1,2]},{"name":"both","type":1,"description":"Both installs","options":[],"integration_types":[0,1],"contexts":[0]},{"name":"admin","type":1,"description":"admin","options":[{"name":"member","type":1,"description":"Grouped","options":[]}],"integration_types":[1]},{"name":"inspect","type":2,"integration_types":[1],"contexts":[0,1,2]},{"name":"Quote","type":3,"integration_types":[1]}]"#
+    assert ScopedUi.manifest() == want
 }
 
 test "generated view_of and validate report the view's violations" {

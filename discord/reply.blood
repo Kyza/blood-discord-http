@@ -1,4 +1,19 @@
 /// Interaction response wire types and the typed `Reply` payload.
+///
+/// File attachments: a `MessageData` carries `files: Vec<FileUpload>` (see `multipart.blood`).
+/// When files are present:
+/// - `MessageData.to_json()` emits Discord's `attachments` array
+///   (`[{"id":0,"filename":"...","description":"..."}]`; `description` is omitted when empty), so
+///   components can reference the files as `attachment://<filename>` (for example in a Media
+///   Gallery or File component).
+/// - `Reply.to_response()` answers `200` with
+///   `Content-Type: multipart/form-data; boundary=<boundary>` and a `payload_json` part plus one
+///   `files[n]` part per file (see [[encode_multipart_form]]). `Reply.to_json()` still returns the
+///   JSON payload only.
+///
+/// Build replies with files via [[MessageData.with_file]], [[Reply.with_file]] or
+/// [[view_reply_with_files]]. `Rest.edit_original_files`, `Rest.followup_files` and
+/// `Rest.edit_message_files` send the same multipart body through Discord's REST API.
 namespace discord_http
 
 /// Message flag: only the invoking user can see the response.
@@ -51,6 +66,9 @@ pub struct MessageData {
     pub flags: u64 = 0
     pub components: Vec<std.json.Value> = []
     pub embeds: Vec<std.json.Value> = []
+    /// Files uploaded with the message; serialized as `attachments` (indices 0..n-1) and sent as
+    /// multipart parts `files[0]..files[n-1]`.
+    pub files: Vec<FileUpload> = []
 }
 
 /// The `choices` field of a type 8 response.
@@ -141,8 +159,16 @@ pub fn Reply.modal(custom_id: str, title: str, components: Vec<std.json.Value> =
     }
 }
 
+/// Adds one file to the message payload.
+pub fn MessageData.with_file(move m: MessageData, move file: FileUpload) -> MessageData {
+    let MessageData { content, flags, components, embeds, files } = move m
+    files.push(move file)
+    MessageData { content, flags, components, embeds, files }
+}
+
 /// The `data` object text for a message reply, omitting empty/default fields so an update
-/// without components never clears the message's components.
+/// without components never clears the message's components. Attachments are emitted as
+/// `[{"id":i,"filename":"...","description":"..."}]` (description omitted when empty).
 pub fn MessageData.to_json(m: MessageData) -> str {
     let out: str = "{"
     let comma: bool = false
@@ -163,6 +189,22 @@ pub fn MessageData.to_json(m: MessageData) -> str {
     if m.embeds.len() != 0u64 {
         if comma { out.push(",") }
         out.push("\"embeds\":${std.json.encode<Vec<std.json.Value>>(m.embeds)}")
+        comma = true
+    }
+    if m.files.len() != 0u64 {
+        if comma { out.push(",") }
+        out.push("\"attachments\":[")
+        for i in 0..m.files.len() {
+            if i > 0u64 {
+                out.push(",")
+            }
+            out.push("{\"id\":${i},\"filename\":${std.json.encode<str>(m.files[i].filename)}")
+            if m.files[i].description != "" {
+                out.push(",\"description\":${std.json.encode<str>(m.files[i].description)}")
+            }
+            out.push("}")
+        }
+        out.push("]")
     }
     out.push("}")
     out
@@ -193,13 +235,58 @@ pub fn Reply.to_json(r: Reply) -> str {
     }
 }
 
-/// Wraps a reply in the `200 application/json` HTTP response Discord expects.
+/// Adds one uploaded file to the message reply, converting a non-message reply (PONG etc.) into
+/// a `CHANNEL_MESSAGE_WITH_SOURCE` carrying only the file.
+pub fn Reply.with_file(move r: Reply, move file: FileUpload) -> Reply {
+    let Reply { kind, data } = move r
+    match data {
+        .Some(.Message(m)) => {
+            let MessageData { content, flags, components, embeds, files } = move m
+            files.push(move file)
+            Reply {
+                kind,
+                data: .Some(.Message(MessageData { content, flags, components, embeds, files })),
+            }
+        }
+        _ => Reply {
+            kind: .ChannelMessageWithSource,
+            data: .Some(.Message(MessageData { files: [file] })),
+        },
+    }
+}
+
+/// The files attached to a message reply (empty for non-message replies).
+pub fn Reply.files(r: Reply) -> Vec<FileUpload> {
+    match r.data {
+        .Some(data) => match data {
+            .Message(m) => m.files.clone(),
+            .Autocomplete(_) => [],
+            .Modal(_) => [],
+        },
+        .None => [],
+    }
+}
+
+/// Wraps a reply in the HTTP response Discord expects: `200 application/json` for plain replies,
+/// or `200 multipart/form-data; boundary=<boundary>` with `payload_json` + `files[n]` parts when
+/// the message reply carries files.
 pub fn Reply.to_response(r: Reply) -> http.Response {
+    let json: str = r.to_json()
+    let files: Vec<FileUpload> = Reply.files(r)
+    if files.len() != 0u64 {
+        let (content_type, body) = encode_multipart_form(json, files)
+        return http.Response {
+            status: 200u16,
+            content_type,
+            headers: "",
+            body: http.Body.Bytes(body),
+        }
+    }
     http.Response {
         status: 200u16,
         content_type: "application/json",
         headers: "",
-        body: http.Body.Text(r.to_json()),
+        body: http.Body.Text(json),
     }
 }
 
@@ -218,6 +305,19 @@ pub fn view_reply(view: View, view_key: str) -> Reply {
     Reply {
         kind: .ChannelMessageWithSource,
         data: .Some(.Message(MessageData { flags: view.flags(), components: view_components(view, view_key) })),
+    }
+}
+
+/// The type 4 reply carrying a Components V2 view and uploaded files (for example images shown
+/// in a Media Gallery as `attachment://<filename>`).
+pub fn view_reply_with_files(view: View, view_key: str, move files: Vec<FileUpload>) -> Reply {
+    Reply {
+        kind: .ChannelMessageWithSource,
+        data: .Some(.Message(MessageData {
+            flags: view.flags(),
+            components: view_components(view, view_key),
+            files,
+        })),
     }
 }
 

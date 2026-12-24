@@ -961,7 +961,12 @@ pub fn apply_followup<S: std.Json>(
 ) -> http.Response needs { Store, Rest, std.sys.Clock, std.Log } {
     save_state<S>(interaction, config, record, state)
     let payload: str = Reply.message_payload_json(reply)
-    let ok: bool = Rest.followup(config.application_id, interaction.token, payload)
+    let files: Vec<FileUpload> = Reply.files(reply)
+    let ok: bool = if files.len() != 0u64 {
+        Rest.followup_files(config.application_id, interaction.token, payload, files)
+    } else {
+        Rest.followup(config.application_id, interaction.token, payload)
+    }
     if !ok {
         return failed_response(config)
     }

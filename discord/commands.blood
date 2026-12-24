@@ -3,7 +3,15 @@
 /// `App` layer.
 ///
 /// Marker attributes on the service's operations:
-/// - `@discord_http.command(description: "...", name: "...", group: "...", background: true, ephemeral: true)`
+/// - `@discord_http.command(description: "...", name: "...", group: "...", background: true, ephemeral: true, integration_types: "1", contexts: "0,1,2")`
+///   - `integration_types` (optional): comma-separated ints, each `0` (GUILD_INSTALL) or `1`
+///     (USER_INSTALL); emitted as the manifest command's `integration_types` array.
+///   - `contexts` (optional): comma-separated ints, each `0` (GUILD), `1` (BOT_DM) or `2`
+///     (PRIVATE_CHANNEL); emitted as the manifest command's `contexts` array. Both are omitted
+///     when absent. For user-install-only apps use `integration_types: "1", contexts: "0,1,2"`.
+///   - `user_command` and `message_command` accept `integration_types`/`contexts` too. On a
+///     grouped slash command they apply to the top-level group (taken from its first subcommand;
+///     Discord defines both fields at the top level only).
 /// - `@discord_http.render fn view(state: S) -> discord_http.View`
 /// - `@discord_http.update fn update(state: S, event: E) -> discord_http.Update<S>`
 /// - `@discord_http.autocomplete fn city(query: str) -> Vec<discord_http.Choice>`
@@ -171,6 +179,10 @@ priv struct CommandSpec {
     priv description: str,
     priv background: bool,
     priv ephemeral: bool,
+    /// Manifest `integration_types` values (0 GUILD_INSTALL, 1 USER_INSTALL); empty = omitted.
+    priv integration_types: Vec<u64>,
+    /// Manifest `contexts` values (0 GUILD, 1 BOT_DM, 2 PRIVATE_CHANNEL); empty = omitted.
+    priv contexts: Vec<u64>,
     priv params: Vec<ParamSpec>,
     priv returns_update: bool,
     priv can_fail: bool,
@@ -552,6 +564,40 @@ priv fn parse_param(
     }
 }
 
+/// Parses and validates a comma-separated integer manifest attribute (`integration_types`,
+/// `contexts`): every token must be an integer in `0..=max`.
+priv fn parse_scope_values(
+    text: str,
+    max: u64,
+    key: str,
+    op_name: str,
+) -> Vec<u64> fails { std.meta.Refused } {
+    let out: Vec<u64> = []
+    if std.text.trim(text).len() == 0u64 {
+        fail refuse(op_name, "`${key}` needs a comma-separated list of integers")
+    }
+    let parts: Vec<str> = std.text.split(text, ",")
+    for part in parts {
+        let token: str = std.text.trim(part)
+        if token.len() == 0u64 {
+            fail refuse(op_name, "`${key}` has an empty value")
+        }
+        let value: u64 = try {
+            std.text.parse_u64(token)?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail refuse(
+                op_name,
+                "`${key}` values must be integers (0..${max})",
+            ),
+        }
+        if value > max {
+            fail refuse(op_name, "`${key}` value `${value}` is out of range (0..${max})")
+        }
+        out.push(value)
+    }
+    out
+}
+
 /// Parses one command method (`@discord_http.command`, `@discord_http.user_command` or
 /// `@discord_http.message_command`).
 priv fn parse_command(
@@ -565,9 +611,10 @@ priv fn parse_command(
     for arg in attr.args {
         let ok: bool = if marker == "command" {
             arg.key == "description" || arg.key == "name" || arg.key == "group" || arg.key == "background"
-                || arg.key == "ephemeral"
+                || arg.key == "ephemeral" || arg.key == "integration_types" || arg.key == "contexts"
         } else {
-            arg.key == "name" || arg.key == "description"
+            arg.key == "name" || arg.key == "description" || arg.key == "integration_types"
+                || arg.key == "contexts"
         }
         if !ok {
             fail refuse(op.sig.name, "unknown attribute key `${arg.key}` on @discord_http.${marker}")
@@ -578,6 +625,20 @@ priv fn parse_command(
     let group_arg: str = std.meta.attr_str(attr.args, "group", "")?
     let background: bool = std.meta.attr_bool(attr.args, "background")?
     let ephemeral: bool = std.meta.attr_bool(attr.args, "ephemeral")?
+    let has_integration_types: bool = std.meta.has_attr(attr.args, "integration_types")?
+    let integration_types_raw: str = std.meta.attr_str(attr.args, "integration_types", "")?
+    let has_contexts: bool = std.meta.has_attr(attr.args, "contexts")?
+    let contexts_raw: str = std.meta.attr_str(attr.args, "contexts", "")?
+    let integration_types: Vec<u64> = if has_integration_types {
+        parse_scope_values(integration_types_raw, 1u64, "integration_types", op.sig.name)?
+    } else {
+        []
+    }
+    let contexts: Vec<u64> = if has_contexts {
+        parse_scope_values(contexts_raw, 2u64, "contexts", op.sig.name)?
+    } else {
+        []
+    }
 
     let name: str = if name_arg == "" { op.sig.name.clone() } else { name_arg.clone() }
     let group: str = if marker == "command" { group_arg.clone() } else { "" }
@@ -686,6 +747,8 @@ priv fn parse_command(
         description,
         background,
         ephemeral,
+        integration_types,
+        contexts,
         params,
         returns_update,
         can_fail: op.sig.fails.len() != 0u64,
@@ -821,18 +884,55 @@ priv fn command_options_json(params: Vec<ParamSpec>) -> str {
     out
 }
 
-/// A slash command's JSON object (ungrouped).
-priv fn slash_command_json(cmd: CommandSpec) -> str {
-    "{\"name\":${json_str(cmd.name)},\"type\":1,\"description\":${json_str(cmd.description)},\"options\":${command_options_json(cmd.params)}}"
+/// The trailing manifest fields for `integration_types` / `contexts`, each omitted when absent.
+priv fn command_scope_json(cmd: CommandSpec) -> str {
+    let out: str = ""
+    if cmd.integration_types.len() != 0u64 {
+        out.push(",\"integration_types\":[")
+        for i in 0..cmd.integration_types.len() {
+            if i > 0u64 {
+                out.push(",")
+            }
+            out.push("${cmd.integration_types[i]}")
+        }
+        out.push("]")
+    }
+    if cmd.contexts.len() != 0u64 {
+        out.push(",\"contexts\":[")
+        for i in 0..cmd.contexts.len() {
+            if i > 0u64 {
+                out.push(",")
+            }
+            out.push("${cmd.contexts[i]}")
+        }
+        out.push("]")
+    }
+    out
 }
 
-/// A subcommand object inside a group.
+/// A slash command's JSON object (ungrouped).
+priv fn slash_command_json(cmd: CommandSpec) -> str {
+    "{\"name\":${json_str(cmd.name)},\"type\":1,\"description\":${json_str(cmd.description)},\"options\":${command_options_json(cmd.params)}${command_scope_json(cmd)}}"
+}
+
+/// A subcommand object inside a group (no `integration_types`/`contexts`: those are top-level).
 priv fn subcommand_json(cmd: CommandSpec) -> str {
     "{\"name\":${json_str(cmd.name)},\"type\":1,\"description\":${json_str(cmd.description)},\"options\":${command_options_json(cmd.params)}}"
 }
 
+/// The top-level group's scope fields, taken from its first subcommand.
+priv fn group_scope_json(group: str, commands: Vec<CommandSpec>) -> str {
+    for cmd in commands {
+        if cmd.marker == "command" && cmd.group == group {
+            return command_scope_json(cmd)
+        }
+    }
+    ""
+}
+
 /// A group's top-level command object: all subcommands of `group` in declaration order. The
-/// top-level description is the group name.
+/// top-level description is the group name; `integration_types`/`contexts` come from the
+/// group's first subcommand.
 priv fn group_json(group: str, commands: Vec<CommandSpec>) -> str {
     let out: str = "{\"name\":${json_str(group)},\"type\":1,\"description\":${json_str(group)},\"options\":["
     let first: bool = true
@@ -845,7 +945,9 @@ priv fn group_json(group: str, commands: Vec<CommandSpec>) -> str {
             out.push(subcommand_json(cmd))
         }
     }
-    out.push("]}")
+    out.push("]")
+    out.push(group_scope_json(group, commands))
+    out.push("}")
     out
 }
 
@@ -876,13 +978,13 @@ priv fn build_manifest(commands: Vec<CommandSpec>) -> str {
                 out.push(",")
             }
             first = false
-            out.push("{\"name\":${json_str(cmd.name)},\"type\":2}")
+            out.push("{\"name\":${json_str(cmd.name)},\"type\":2${command_scope_json(cmd)}}")
         } else {
             if !first {
                 out.push(",")
             }
             first = false
-            out.push("{\"name\":${json_str(cmd.name)},\"type\":3}")
+            out.push("{\"name\":${json_str(cmd.name)},\"type\":3${command_scope_json(cmd)}}")
         }
     }
     out.push("]")
