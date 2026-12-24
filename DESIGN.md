@@ -7,8 +7,7 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 
 ## Repo and layout
 
-- Repo: `~/Projects/blood-discord-http` (rename from `~/Projects/blood-discord` once the
-  in-flight worktree finishes), default branch `trunk`.
+- Repo: `~/Projects/blood-discord-http`, default branch `trunk`.
   - `~/Documents/GitHub` does not exist on this box; `~/Projects` is where the git repos live.
 - Library name: Blood package `discord_http` (repo `blood-discord-http`), named after Discord's
   "HTTP Interactions" mode (`BOT_HTTP_INTERACTIONS` user flag, `developers/platform/interactions.mdx`
@@ -283,7 +282,7 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 - `discord.BackgroundHandler` — service: `run(job: BackgroundJob)`; implemented by the generated
   `{T}.Background` layer.
 - `discord.Scope { Global, Guild { id } }` — command registration scope. `discord.BOT_USER_AGENT
-  = "DiscordBot (https://github.com/kyza/blood-discord, 0.1.0)"`. `discord.sync(config,
+  = "DiscordBot (https://github.com/kyza/blood-discord-http, 0.1.0)"`. `discord.sync(config,
   manifest_json, scope) -> bool needs { http.Client }`.
 - `discord.SyncOptions { config, manifest_json, scope }`, `discord.ServeOptions { addr, workers,
   drain_ms, sync }`, `discord.serve(port)`, `discord.serve_with(port, options)`.

@@ -10,7 +10,7 @@ pub enum Scope {
 }
 
 /// The `User-Agent` sent with Discord REST calls: `DiscordBot ($url, $versionNumber)`.
-pub const BOT_USER_AGENT: str = "DiscordBot (https://github.com/kyza/blood-discord, 0.1.0)"
+pub const BOT_USER_AGENT: str = "DiscordBot (https://github.com/kyza/blood-discord-http, 0.1.0)"
 
 /// The bulk-overwrite endpoint for `scope`:
 /// `PUT /applications/{application_id}/commands` or
