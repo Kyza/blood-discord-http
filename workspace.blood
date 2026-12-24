@@ -1,6 +1,7 @@
 /// The Discord library workspace: the library package plus its example bots.
 Workspace {
     members: ["discord", "examples/*"]
+    toolchain: "0.0.22"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

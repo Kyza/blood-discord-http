@@ -212,6 +212,7 @@ priv fn write_envelope(res: http.Response, mut out: [u8]) -> u32 {
         .Text(t) => t.clone(),
         .Bytes(v) => std.text.from_utf8_lossy(v.view_of()),
         .Empty => "",
+        .SizedEmpty(_) => "",
     }
     let total: u64 = 4u64 + body.len
     if total > out.len {
