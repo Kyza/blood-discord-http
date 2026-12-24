@@ -1,0 +1,81 @@
+/// Per-view persisted record for the reactive runtime.
+namespace discord
+
+/// Default idle TTL for a stored view: one hour in nanoseconds.
+pub const DEFAULT_TTL_NS: u64 = 3_600_000_000_000u64
+
+/// Everything the runtime persists for one view: state, last render, memo cache, expiry and
+/// the Discord message it drives.
+@derive(std.Json, std.Eq)
+pub struct ViewRecord {
+    pub view_key: str = ""
+    pub state_json: str = ""
+    pub rendered_json: str = ""
+    pub memo_json: str = ""
+    pub created_ns: i64 = 0
+    pub updated_ns: i64 = 0
+    pub expires_at_ns: i64 = 0
+    pub message_id: str = ""
+    pub channel_id: str = ""
+    pub closed: bool = false
+}
+
+/// Expiry timestamp for an idle TTL; `0` means no expiry.
+priv fn view_expiry_ns(now_ns: i64, ttl_ns: u64) -> i64 {
+    if ttl_ns == 0u64 { return 0i64 }
+    let ttl: i64 = if ttl_ns >= 9223372036854775807u64 { 9223372036854775807i64 } else { ttl_ns.to_i64() }
+    std.i64.saturating_add(now_ns, ttl)
+}
+
+/// Whether an absolute expiry timestamp has been reached; `0` means no expiry.
+priv fn expiry_reached(expires_at_ns: i64, now_ns: i64) -> bool {
+    expires_at_ns != 0i64 && now_ns >= expires_at_ns
+}
+
+/// A fresh record for `view_key` holding `state_json`, with `created_ns`/`updated_ns` at
+/// `now_ns` and expiry from `ttl_ns` (`0` = never expires).
+pub fn ViewRecord.new(view_key: str, state_json: str, now_ns: i64, ttl_ns: u64) -> ViewRecord {
+    ViewRecord {
+        view_key: view_key.clone(),
+        state_json: state_json.clone(),
+        created_ns: now_ns,
+        updated_ns: now_ns,
+        expires_at_ns: view_expiry_ns(now_ns, ttl_ns),
+    }
+}
+
+/// Returns a copy of `record` refreshed after activity: `updated_ns` set to `now_ns` and
+/// `expires_at_ns` recomputed from `ttl_ns` (`0` = never expires).
+pub fn ViewRecord.touch(record: ViewRecord, now_ns: i64, ttl_ns: u64) -> ViewRecord {
+    ViewRecord {
+        view_key: record.view_key.clone(),
+        state_json: record.state_json.clone(),
+        rendered_json: record.rendered_json.clone(),
+        memo_json: record.memo_json.clone(),
+        created_ns: record.created_ns,
+        updated_ns: now_ns,
+        expires_at_ns: view_expiry_ns(now_ns, ttl_ns),
+        message_id: record.message_id.clone(),
+        channel_id: record.channel_id.clone(),
+        closed: record.closed,
+    }
+}
+
+/// Whether the record has reached its expiry at `now_ns`; `expires_at_ns == 0` never expires.
+pub fn ViewRecord.is_expired(record: ViewRecord, now_ns: i64) -> bool {
+    expiry_reached(record.expires_at_ns, now_ns)
+}
+
+/// Serializes the record as JSON.
+pub fn ViewRecord.to_json(record: ViewRecord) -> str {
+    std.json.encode<ViewRecord>(record)
+}
+
+/// Parses a record from JSON, or `None` when the text is not a valid record.
+pub fn ViewRecord.from_json(text: str) -> Option<ViewRecord> {
+    try {
+        .Some(std.json.decode<ViewRecord>(text)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}

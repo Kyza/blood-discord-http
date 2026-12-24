@@ -1,0 +1,117 @@
+/// ViewRecord helpers: construction, TTL, expiry and JSON round-trips.
+namespace discord
+
+test "DEFAULT_TTL_NS is one hour in nanoseconds" {
+    assert DEFAULT_TTL_NS == 3_600_000_000_000u64
+}
+
+test "ViewRecord.new fills defaults and expiry" {
+    let record: ViewRecord = ViewRecord.new("view-1", "{\"n\":1}", 1000i64, DEFAULT_TTL_NS)
+    assert record.view_key == "view-1"
+    assert record.state_json == "{\"n\":1}"
+    assert record.rendered_json == ""
+    assert record.memo_json == ""
+    assert record.created_ns == 1000i64
+    assert record.updated_ns == 1000i64
+    assert record.expires_at_ns == 1000i64 + DEFAULT_TTL_NS.to_i64()
+    assert record.message_id == ""
+    assert record.channel_id == ""
+    assert !record.closed
+}
+
+test "ViewRecord.new with ttl_ns == 0 never expires" {
+    let record: ViewRecord = ViewRecord.new("view-1", "{}", 1000i64, 0u64)
+    assert record.expires_at_ns == 0i64
+    assert !record.is_expired(9223372036854775807i64)
+}
+
+test "ViewRecord.touch refreshes updated_ns and expires_at_ns" {
+    let start: ViewRecord = ViewRecord {
+        view_key: "view-1",
+        state_json: "state",
+        rendered_json: "rendered",
+        memo_json: "memo",
+        created_ns: 100i64,
+        updated_ns: 100i64,
+        expires_at_ns: 200i64,
+        message_id: "msg-1",
+        channel_id: "chan-1",
+        closed: false,
+    }
+    let touched: ViewRecord = start.touch(500i64, 250u64)
+    assert start.expires_at_ns == 200i64
+    assert touched.view_key == "view-1"
+    assert touched.state_json == "state"
+    assert touched.rendered_json == "rendered"
+    assert touched.memo_json == "memo"
+    assert touched.created_ns == 100i64
+    assert touched.updated_ns == 500i64
+    assert touched.expires_at_ns == 750i64
+    assert touched.message_id == "msg-1"
+    assert touched.channel_id == "chan-1"
+    assert !touched.closed
+
+    let never: ViewRecord = touched.touch(900i64, 0u64)
+    assert never.created_ns == 100i64
+    assert never.updated_ns == 900i64
+    assert never.expires_at_ns == 0i64
+    assert !never.is_expired(9223372036854775807i64)
+}
+
+test "ViewRecord.is_expired uses an inclusive expiry boundary" {
+    let record: ViewRecord = ViewRecord.new("view-1", "{}", 1000i64, 100u64)
+    assert record.expires_at_ns == 1100i64
+    assert !record.is_expired(1099i64)
+    assert record.is_expired(1100i64)
+    assert record.is_expired(1101i64)
+    assert !ViewRecord.new("view-2", "{}", 1000i64, 0u64).is_expired(9223372036854775807i64)
+}
+
+test "ViewRecord JSON round-trips every field" {
+    let record: ViewRecord = ViewRecord {
+        view_key: "view-1",
+        state_json: "{\"count\":3}",
+        rendered_json: "{\"components\":[]}",
+        memo_json: "{\"slot\":\"hash\"}",
+        created_ns: 1_700_000_000_000_000_000i64,
+        updated_ns: 1_700_000_000_001_000_000i64,
+        expires_at_ns: 1_700_000_003_600_000_000i64,
+        message_id: "msg-1",
+        channel_id: "chan-1",
+        closed: true,
+    }
+    let text: str = ViewRecord.to_json(record)
+    assert ViewRecord.from_json(text) == Option<ViewRecord>.Some(record)
+}
+
+test "ViewRecord JSON round-trips defaults and accepts an empty object" {
+    let empty: ViewRecord = ViewRecord {}
+    assert empty.view_key == ""
+    assert empty.state_json == ""
+    assert empty.rendered_json == ""
+    assert empty.memo_json == ""
+    assert empty.created_ns == 0i64
+    assert empty.updated_ns == 0i64
+    assert empty.expires_at_ns == 0i64
+    assert empty.message_id == ""
+    assert empty.channel_id == ""
+    assert !empty.closed
+
+    let text: str = ViewRecord.to_json(empty)
+    assert text == r#"{"view_key":"","state_json":"","rendered_json":"","memo_json":"","created_ns":0,"updated_ns":0,"expires_at_ns":0,"message_id":"","channel_id":"","closed":false}"#
+    assert ViewRecord.from_json(text) == Option<ViewRecord>.Some(empty.clone())
+    assert ViewRecord.from_json("{}") == Option<ViewRecord>.Some(empty.clone())
+}
+
+test "ViewRecord.from_json ignores unknown fields and rejects bad input" {
+    let text: str = r#"{"view_key":"view-2","state_json":"{}","unknown":123}"#
+    let got: Option<ViewRecord> = ViewRecord.from_json(text)
+    assert got is .Some
+    if got is .Some(record) {
+        assert record.view_key == "view-2"
+        assert record.state_json == "{}"
+        assert record.closed == false
+    }
+    assert ViewRecord.from_json("{\"view_key\":") is .None
+    assert ViewRecord.from_json("{\"created_ns\":\"nope\"}") is .None
+}

@@ -1,0 +1,142 @@
+/// Store service, Memory layer and record wrappers.
+namespace discord
+
+@derive(Copy)
+priv struct StoreTestFail {
+    code: u64 = 0,
+}
+
+/// One worker for the concurrent store test: writes its own key, then hammers a shared key.
+priv fn store_concurrent_worker(i: u64) -> u64 needs { Store } {
+    let mistakes: u64 = 0u64
+    let key: str = "worker-${i}"
+    let own: str = "value-${i}"
+    Store.put(key, own, 1000i64, 0u64)
+    if Store.get(key, 1000i64) != Option<str>.Some(own) {
+        mistakes += 1u64
+    }
+    for round in 0u64..100u64 {
+        let value: str = "fork-${i}-${round}"
+        Store.put("shared", value, 1000i64, 0u64)
+        if Store.get("shared", 1000i64) is .None {
+            mistakes += 1u64
+        }
+    }
+    mistakes
+}
+
+test "Store.Memory put get delete" {
+    provide { Store.Memory } {
+        assert Store.get("missing", 100i64) is .None
+        Store.put("greeting", "hello", 100i64, 50u64)
+        assert Store.get("greeting", 100i64) == Option<str>.Some("hello")
+        Store.put("greeting", "world", 120i64, 50u64)
+        assert Store.get("greeting", 120i64) == Option<str>.Some("world")
+        assert Store.get("greeting", 169i64) == Option<str>.Some("world")
+        Store.delete("greeting")
+        assert Store.get("greeting", 120i64) is .None
+        Store.delete("missing")
+        assert Store.get("missing", 0i64) is .None
+    }
+}
+
+test "Store.Memory expires entries at exactly expires_at_ns" {
+    provide { Store.Memory } {
+        Store.put("expiring", "value", 1000i64, 100u64)
+        assert Store.get("expiring", 1099i64) == Option<str>.Some("value")
+        assert Store.get("expiring", 1100i64) is .None
+        // The expired entry was evicted, not merely hidden: it stays gone at an earlier time.
+        assert Store.get("expiring", 1099i64) is .None
+    }
+}
+
+test "Store.Memory ttl_ns == 0 never expires" {
+    provide { Store.Memory } {
+        Store.put("forever", "value", 1000i64, 0u64)
+        assert Store.get("forever", 9223372036854775807i64) == Option<str>.Some("value")
+        assert Store.get("forever", 0i64) == Option<str>.Some("value")
+        Store.delete("forever")
+        assert Store.get("forever", 1000i64) is .None
+    }
+}
+
+test "Store.load_record save_record delete_record" {
+    provide { Store.Memory } {
+        let record: ViewRecord = ViewRecord {
+            view_key: "view-1",
+            state_json: "{\"count\":3}",
+            rendered_json: "{\"components\":[]}",
+            memo_json: "{\"slot\":\"hash\"}",
+            created_ns: 1000i64,
+            updated_ns: 1000i64,
+            expires_at_ns: 1500i64,
+            message_id: "msg-1",
+            channel_id: "chan-1",
+            closed: false,
+        }
+        assert Store.load_record("view-1", 1000i64) is .None
+        Store.save_record("view-1", record, 1000i64, 500u64)
+        assert Store.load_record("view-1", 1000i64) == Option<ViewRecord>.Some(record.clone())
+        assert Store.load_record("view-1", 1499i64) == Option<ViewRecord>.Some(record.clone())
+        assert Store.load_record("view-1", 1500i64) is .None
+        Store.delete_record("view-1")
+        assert Store.load_record("view-1", 1000i64) is .None
+
+        Store.put("corrupt", "not json", 1000i64, 0u64)
+        assert Store.load_record("corrupt", 1000i64) is .None
+    }
+}
+
+test "Store.Memory handles concurrent gets and puts from 8 PoolTasks forks" {
+    provide { Store.Memory, std.tasks.PoolTasks } {
+        let failures: u64 = scope {
+            let tasks = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+            for i in 0u64..8u64 {
+                tasks.push_linear(fork { store_concurrent_worker(i) })
+            }
+            let total: u64 = 0u64
+            Vec.drain_with(move tasks) { move task =>
+                total += task.join_ok()
+            }
+            total
+        }
+        assert failures == 0u64
+        for i in 0u64..8u64 {
+            let key: str = "worker-${i}"
+            let want: str = "value-${i}"
+            assert Store.get(key, 1000i64) == Option<str>.Some(want)
+        }
+        if Store.get("shared", 1000i64) is .Some(shared) {
+            assert shared.starts_with("fork-")
+            assert shared.ends_with("-99")
+        } else {
+            assert false
+        }
+    }
+}
+
+test "Store.Memory layer releases its state when the provide block exits" {
+    for round in 0u64..16u64 {
+        provide { Store.Memory } {
+            assert Store.get("k", 0i64) is .None
+            Store.put("k", "value-${round}", 0i64, 0u64)
+            assert Store.get("k", 0i64) == Option<str>.Some("value-${round}")
+        }
+        let leaked: Option<str> = provide { Store.Memory } { Store.get("k", 0i64) }
+        assert leaked is .None
+    }
+
+    // A failing exit also releases the layer's shared state.
+    let failed: bool = try {
+        provide { Store.Memory } {
+            Store.put("k", "value", 0i64, 0u64)
+            fail StoreTestFail { code: 1u64 }
+            true
+        }
+    } catch {
+        StoreTestFail { .. } => true,
+    }
+    assert failed
+    let after_fail: Option<str> = provide { Store.Memory } { Store.get("k", 0i64) }
+    assert after_fail is .None
+}

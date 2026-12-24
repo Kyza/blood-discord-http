@@ -1,0 +1,71 @@
+/// Reactive view store: a shareable service holding serialized view records by view key.
+namespace discord
+
+/// A stored value and its absolute expiry timestamp (`0` = never expires).
+priv struct StoredEntry {
+    value: str = ""
+    expires_at_ns: i64 = 0i64
+}
+
+/// The view store service. `now_ns` is explicit so expiry is deterministic in tests.
+pub shareable service Store {
+    /// The stored value for `key`, or `None` when missing or expired.
+    fn get(key: str, now_ns: i64) -> Option<str>
+    /// Stores `value` under `key` with an idle TTL in nanoseconds (`0` = never expires).
+    fn put(key: str, value: str, now_ns: i64, ttl_ns: u64)
+    /// Removes `key` if present.
+    fn delete(key: str)
+}
+
+/// In-process store backed by one shared mutex-protected map, safe across `PoolTasks` forks.
+pub layer Store.Memory: Store {
+    let entries: std.sync.Shared<std.sync.Mutex<Map<str, StoredEntry>>> =
+        std.sync.Shared.new_mutex<Map<str, StoredEntry>>(std.Map.new<str, StoredEntry>())
+
+    fn get(key: str, now_ns: i64) -> Option<str> {
+        std.sync.Shared.with_mutex<Map<str, StoredEntry>, Option<str>>(entries, |mut m: Map<str, StoredEntry>| -> Option<str> {
+            if m.get_cloned_str(key) is .Some(entry) {
+                if expiry_reached(entry.expires_at_ns, now_ns) {
+                    let _ = m.remove(key.clone())
+                    Option<str>.None
+                } else {
+                    Option<str>.Some(entry.value.clone())
+                }
+            } else {
+                Option<str>.None
+            }
+        })
+    }
+
+    fn put(key: str, value: str, now_ns: i64, ttl_ns: u64) {
+        let expires_at_ns: i64 = view_expiry_ns(now_ns, ttl_ns)
+        std.sync.Shared.with_mutex<Map<str, StoredEntry>, ()>(entries, |mut m: Map<str, StoredEntry>| -> () {
+            m.insert(key.clone(), StoredEntry { value: value.clone(), expires_at_ns })
+        })
+    }
+
+    fn delete(key: str) {
+        std.sync.Shared.with_mutex<Map<str, StoredEntry>, ()>(entries, |mut m: Map<str, StoredEntry>| -> () {
+            let _ = m.remove(key.clone())
+        })
+    }
+}
+
+/// Loads and decodes the record for `key`, or `None` when missing, expired or malformed.
+pub fn Store.load_record(key: str, now_ns: i64) -> Option<ViewRecord> needs { Store } {
+    if Store.get(key, now_ns) is .Some(text) {
+        ViewRecord.from_json(text)
+    } else {
+        .None
+    }
+}
+
+/// Serializes `record` and stores it under `key` with an idle TTL (`0` = never expires).
+pub fn Store.save_record(key: str, record: ViewRecord, now_ns: i64, ttl_ns: u64) needs { Store } {
+    Store.put(key, ViewRecord.to_json(record), now_ns, ttl_ns)
+}
+
+/// Removes the stored record for `key`.
+pub fn Store.delete_record(key: str) needs { Store } {
+    Store.delete(key)
+}
