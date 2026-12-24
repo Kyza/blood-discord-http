@@ -146,77 +146,22 @@ pub layer BotLive: BotUi needs { discord_http.Session } {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    let public_key: str = match std.sys.Env.var("DISCORD_PUBLIC_KEY") {
-        .Some(value) => value.clone(),
-        .None => {
-            std.sys.Stdio.eprintln("my_bot: DISCORD_PUBLIC_KEY is required")
-            return 1u8
-        },
-    }
     let config: discord_http.Config = try {
-        discord_http.Config.from_hex(public_key)?
+        discord_http.Config.from_env()?
     } catch {
-        std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("my_bot: DISCORD_PUBLIC_KEY must be 64 hex characters")
+        err => {
+            std.sys.Stdio.eprintln("my_bot: ${err.describe()}")
             return 1u8
         },
     }
-    let args: Vec<str> = std.os.args()
-    if args.len() != 0u64 && args[0] == "sync" {
-        let application_id: str = match std.sys.Env.var("DISCORD_APPLICATION_ID") {
-            .Some(value) => value.clone(),
-            .None => {
-                std.sys.Stdio.eprintln("my_bot: DISCORD_APPLICATION_ID is required")
-                return 1u8
-            },
-        }
-        let bot_token: str = match std.sys.Env.var("DISCORD_BOT_TOKEN") {
-            .Some(value) => value.clone(),
-            .None => {
-                std.sys.Stdio.eprintln("my_bot: DISCORD_BOT_TOKEN is required")
-                return 1u8
-            },
-        }
-        config.application_id = application_id
-        config.bot_token = bot_token
-        let synced: bool = provide {
-            std.Log.Null,
-            http.Client.Host,
-        } {
-            BotUi.sync(config, discord_http.Scope.Global)
-        }
-        if !synced {
-            std.sys.Stdio.eprintln("my_bot: command sync failed")
-            return 1u8
-        }
-        std.sys.Stdio.eprintln("my_bot: commands synced")
-        return 0u8
-    }
-    let code: u8 = provide {
-        std.Log.Null,
-        discord_http.Session = discord_http.Session.Jobs,
-        discord_http.Store.Memory,
-        discord_http.Rest.Http,
-        discord_http.Background.Memory,
-        http.Client.Host,
+    provide {
+        discord_http.Defaults,
         BotLive,
         BotUi.App(config.clone()),
-        BotUi.Background(config),
+        BotUi.Background(config.clone()),
     } {
-        try {
-            discord_http.serve(8080u16)?
-            0u8
-        } catch {
-            std.sys.IoError { .. }
-            | http.RouteConflict.Duplicate { .. }
-            | http.RouteConflict.AmbiguousParam { .. }
-            | http.RouteConflict.AmbiguousAffix { .. }
-            | http.RouteConflict.DuplicateRouteId { .. }
-            | http.RouteConflict.InvalidPattern { .. }
-            | http.RouteConflict.BacktrackLimitExceeded { .. } => 1u8,
-        }
+        BotUi.run(config, 8080u16)
     }
-    code
 }
 ```
 
@@ -490,6 +435,9 @@ level.
 - `{T}.is_background_command(interaction) -> bool`.
 - `{T}.background_ephemeral(interaction) -> bool`.
 - `{T}.sync(config: discord_http.Config, scope: discord_http.Scope) -> bool` — needs `http.Client`.
+- `{T}.run(config: discord_http.Config, port: u16) -> u8` — calls
+  `discord_http.run(config, {T}.manifest(), port)` (sync when the first argument is `sync`, else
+  serve).
 - `layer {T}.Background(move config: discord_http.Config): discord_http.BackgroundHandler` — needs
   `{T}`, `discord_http.Session`, `discord_http.Store`, `discord_http.Rest`, `std.sys.Clock`, `std.Log`.
 - `layer {T}.App(move config: discord_http.Config): http.App` — needs `{T}`, `discord_http.Session`,
@@ -566,6 +514,14 @@ pub struct Config {
 
 `discord_http.Config.from_hex(hex: str) -> Config fails { std.Malformed }` parses the 64-character
 hex application public key; `PublicKey.from_hex` does the same for the key alone.
+
+`discord_http.Config.from_env() -> Config needs { std.sys.Env } fails { discord_http.ConfigError }`
+reads `DISCORD_PUBLIC_KEY` (required, 64 hex characters), `DISCORD_APPLICATION_ID` (required,
+non-empty) and `DISCORD_BOT_TOKEN` (optional, default `""`). `DISCORD_GUILD_ID` is read by
+`discord_http.run` when syncing. `discord_http.ConfigError` is
+`{ Missing { name: str }, InvalidPublicKey { reason: str } }` with
+`ConfigError.describe() -> str` (e.g. `DISCORD_PUBLIC_KEY is required`,
+`invalid DISCORD_PUBLIC_KEY: must be 64 hex characters`).
 
 ### `discord_http.Store` and `discord_http.ViewRecord`
 
@@ -792,9 +748,20 @@ pub fn serve_with(port: u16, options: ServeOptions) -> () needs {
     http.App, Background, BackgroundHandler, std.tasks.Tasks,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log, http.Client,
 } fails { std.sys.IoError, http.RouteConflict }
+
+pub fn run(config: Config, manifest_json: str, port: u16) -> u8 needs {
+    std.sys.Env, std.sys.Stdio, http.Client, http.App, Background, BackgroundHandler,
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log,
+}
+
+pub fn run_args(config: Config, manifest_json: str, port: u16, args: Vec<str>) -> u8 needs { ...same... }
 ```
 
 ```blood
+pub bundle Defaults = {
+    std.Log.Null, Session.Jobs, Store.Memory, Rest.Http, Background.Memory, http.Client.Host,
+}
+
 pub struct ServeOptions {
     pub addr: u32 = http.LOOPBACK        // 127.0.0.1
     pub workers: u64 = 4                // DEFAULT_BACKGROUND_WORKERS
@@ -809,6 +776,21 @@ pub struct SyncOptions {
 }
 ```
 
+- `discord_http.Defaults` is the bundle a normal native bot provides in its root `provide` block
+  alongside its live layer and the generated `App` / `Background` layers:
+  `provide { discord_http.Defaults, MyBotLive, MyBotUi.App(config.clone()), MyBotUi.Background(config) } { ... }`.
+  Because it includes `http.Client.Host`, `std.sys.Host` and `std.tasks.PoolTasks` come with it (do
+  not list them again; that is `ambiguous_provider`). Apps wanting a different logger, store,
+  REST layer or client provide those explicitly instead of `Defaults`.
+- `discord_http.run(config, manifest_json, port)` is the one-call CLI: `sync` as the first argument
+  syncs the manifest (guild scope when `DISCORD_GUILD_ID` is set and non-empty, global otherwise)
+  and returns 0/1, printing `discord: commands synced` / `discord: command sync failed` (and
+  `discord: DISCORD_BOT_TOKEN is required for sync` when the token is empty); otherwise it prints
+  `discord: listening on 127.0.0.1:{port}` and calls `serve(port)`, mapping `IoError` to
+  `discord: server failed: {kind}` and `RouteConflict` to `discord: route conflict` (return 1).
+  `run_args` is the testable form taking the argument list.
+- `{T}.run(config, port)` is the derive-generated wrapper around
+  `discord_http.run(config, {T}.manifest(), port)`.
 - `discord_http.serve(port)` serves `http.App` on `127.0.0.1:port` with 4 background workers,
   `drain_ms = 5000`, and **no automatic command sync**.
 - `discord_http.serve_with(port, options)` adds explicit `addr` (`http.LOOPBACK` or
@@ -1296,7 +1278,7 @@ and `tls.io` packages.
 | `discord/reply.blood` | Wire reply types, flags and `Reply` helpers |
 | `discord/multipart.blood` | `FileUpload`, RFC 7578 multipart/form-data boundary and body encoder |
 | `discord/update.blood` | `Update<S>` effects |
-| `discord/config.blood` | `Config`, `Strings`, `Config.from_hex`, `RawEvent` |
+| `discord/config.blood` | `Config`, `Strings`, `Config.from_hex`, `Config.from_env`, `ConfigError`, `RawEvent` |
 | `discord/limits.blood` | Discord limit constants and `Violation` |
 | `discord/record.blood` | `ViewRecord`, `DEFAULT_TTL_NS`, record JSON helpers |
 | `discord/store.blood` | `Store` service, `Store.Memory`, `Store.Host` (preloaded KV + host writes), record load/save/delete helpers |
@@ -1306,5 +1288,5 @@ and `tls.io` packages.
 | `discord/runtime.blood` | Request preamble, dispatch glue, view/effect application, diff and responses |
 | `discord/commands.blood` | `@derive(discord_http.Commands)` deriver and manifest generation |
 | `discord/sync.blood` | `Scope` and `discord_http.sync` bulk overwrite |
-| `discord/serve.blood` | `serve`, `serve_with`, `ServeOptions`, `SyncOptions`, background worker loop |
+| `discord/serve.blood` | `Defaults` bundle, `serve`, `serve_with`, `run`, `run_args`, `ServeOptions`, `SyncOptions`, background worker loop |
 | `discord/testkit.blood` | Signed request headers, interaction payload builders, `test_config`, `response_json` |

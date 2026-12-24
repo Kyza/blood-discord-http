@@ -128,77 +128,22 @@ pub layer BotLive: BotUi needs { discord_http.Session } {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    let public_key: str = match std.sys.Env.var("DISCORD_PUBLIC_KEY") {
-        .Some(value) => value.clone(),
-        .None => {
-            std.sys.Stdio.eprintln("my_bot: DISCORD_PUBLIC_KEY is required")
-            return 1u8
-        },
-    }
     let config: discord_http.Config = try {
-        discord_http.Config.from_hex(public_key)?
+        discord_http.Config.from_env()?
     } catch {
-        std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("my_bot: DISCORD_PUBLIC_KEY must be 64 hex characters")
+        err => {
+            std.sys.Stdio.eprintln("my_bot: ${err.describe()}")
             return 1u8
         },
     }
-    let args: Vec<str> = std.os.args()
-    if args.len() != 0u64 && args[0] == "sync" {
-        let application_id: str = match std.sys.Env.var("DISCORD_APPLICATION_ID") {
-            .Some(value) => value.clone(),
-            .None => {
-                std.sys.Stdio.eprintln("my_bot: DISCORD_APPLICATION_ID is required")
-                return 1u8
-            },
-        }
-        let bot_token: str = match std.sys.Env.var("DISCORD_BOT_TOKEN") {
-            .Some(value) => value.clone(),
-            .None => {
-                std.sys.Stdio.eprintln("my_bot: DISCORD_BOT_TOKEN is required")
-                return 1u8
-            },
-        }
-        config.application_id = application_id
-        config.bot_token = bot_token
-        let synced: bool = provide {
-            std.Log.Null,
-            http.Client.Host,
-        } {
-            BotUi.sync(config, discord_http.Scope.Global)
-        }
-        if !synced {
-            std.sys.Stdio.eprintln("my_bot: command sync failed")
-            return 1u8
-        }
-        std.sys.Stdio.eprintln("my_bot: commands synced")
-        return 0u8
-    }
-    let code: u8 = provide {
-        std.Log.Null,
-        discord_http.Session = discord_http.Session.Jobs,
-        discord_http.Store.Memory,
-        discord_http.Rest.Http,
-        discord_http.Background.Memory,
-        http.Client.Host,
+    provide {
+        discord_http.Defaults,
         BotLive,
         BotUi.App(config.clone()),
-        BotUi.Background(config),
+        BotUi.Background(config.clone()),
     } {
-        try {
-            discord_http.serve(8080u16)?
-            0u8
-        } catch {
-            std.sys.IoError { .. }
-            | http.RouteConflict.Duplicate { .. }
-            | http.RouteConflict.AmbiguousParam { .. }
-            | http.RouteConflict.AmbiguousAffix { .. }
-            | http.RouteConflict.DuplicateRouteId { .. }
-            | http.RouteConflict.InvalidPattern { .. }
-            | http.RouteConflict.BacktrackLimitExceeded { .. } => 1u8,
-        }
+        BotUi.run(config, 8080u16)
     }
-    code
 }
 ```
 
@@ -217,9 +162,9 @@ cloudflared tunnel --url http://localhost:8080   # expose the local server to Di
 Set the **Interactions Endpoint URL** in the Discord Developer Portal (General Information) to the
 printed `https://<something>.trycloudflare.com/` URL (the trailing `/` matches the default
 `Config.endpoint_path`). Discord immediately sends a signed PING (`{"type":1}`) and the bot answers
-`{"type":1}`. The `sync` argument calls `BotUi.sync(config, discord_http.Scope.Global)`; use
-`discord_http.Scope.Guild { id: "<guild id>" }` for instant guild registration. There is no gateway
-intent to configure. (`examples/counter` adds optional `DISCORD_GUILD_ID` and `PORT`.)
+`{"type":1}`. The `sync` argument runs `BotUi.sync(config, discord_http.Scope.Global)` (or
+`Scope.Guild { id }` when `DISCORD_GUILD_ID` is set and non-empty). There is no gateway intent to
+configure. (`examples/counter` adds optional `DISCORD_GUILD_ID` and `PORT`.)
 
 ## Cloudflare Workers
 
