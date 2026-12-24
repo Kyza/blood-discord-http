@@ -1,0 +1,36 @@
+/// Tests for the Discord limit constants and Violation.describe.
+namespace discord
+
+test "limit constants match Discord's documented limits" {
+    assert MAX_COMPONENTS == 40u64
+    assert MAX_TEXT_CHARS == 4000u64
+    assert MAX_ROW_CHILDREN == 5u64
+    assert MAX_SELECT_OPTIONS == 25u64
+    assert MAX_MODAL_CHILDREN == 5u64
+    assert MAX_CUSTOM_ID_LEN == 100u64
+    assert MAX_BUTTON_LABEL == 80u64
+    assert MAX_LABEL == 45u64
+    assert MAX_DESCRIPTION == 100u64
+    assert MAX_OVERFLOW_ITEMS == 8u64
+    assert MAX_COLLAPSIBLE_ITEMS == 10u64
+}
+
+test "Violation.describe explains every violation" {
+    assert Violation.TooManyComponents { got: 41u64, max: 40u64 }.describe() == "too many components: 41 (max 40)"
+    assert Violation.TextTooLong { got: 4001u64, max: 4000u64 }.describe() == "text too long: 4001 characters (max 4000)"
+    assert Violation.RowTooWide { got: 6u64, max: 5u64 }.describe() == "action row too wide: 6 children (max 5)"
+    assert Violation.RowEmpty.describe() == "action row has no children (min 1)"
+    assert Violation.RowSelectNotAlone { got: 2u64 }.describe() == "a select menu must be the only child of its action row (got 2)"
+    assert Violation.SelectTooManyOptions { got: 26u64, max: 25u64 }.describe() == "select menu has too many options: 26 (max 25)"
+    assert Violation.ModalTooManyChildren { got: 6u64, max: 5u64 }.describe() == "modal has too many components: 6 (max 5)"
+    assert Violation.ModalTooFewChildren { got: 0u64, min: 1u64 }.describe() == "modal has too few components: 0 (min 1)"
+    assert Violation.ModalTitleTooLong { got: 46u64, max: 45u64 }.describe() == "modal title too long: 46 characters (max 45)"
+    assert Violation.CustomIdTooLong { got: 101u64, max: 100u64 }.describe() == "custom_id too long: 101 characters (max 100)"
+    assert Violation.ButtonLabelTooLong { got: 81u64, max: 80u64 }.describe() == "button label too long: 81 characters (max 80)"
+    assert Violation.MenuItemLabelTooLong { got: 81u64, max: 80u64 }.describe() == "menu item label too long: 81 characters (max 80)"
+    assert Violation.LabelTooLong { got: 46u64, max: 45u64 }.describe() == "label too long: 46 characters (max 45)"
+    assert Violation.DescriptionTooLong { got: 101u64, max: 100u64 }.describe() == "description too long: 101 characters (max 100)"
+    assert Violation.OverflowMenuTooWide { got: 9u64, max: 8u64 }.describe() == "overflow menu too wide: 9 items (max 8)"
+    assert Violation.CollapsibleTooManyItems { got: 11u64, max: 10u64 }.describe() == "collapsible has too many items: 11 (max 10)"
+    assert Violation.RawInvalid.describe() == "raw component is not valid JSON"
+}

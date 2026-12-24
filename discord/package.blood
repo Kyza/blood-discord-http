@@ -1,3 +1,4 @@
+/// `discord`: reactive Discord UI library for HTTP interactions (no gateway).
 Package {
     name: "discord"
     version: "0.1.0"

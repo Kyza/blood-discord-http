@@ -1,0 +1,8 @@
+/// The event code contract: every typed interaction event maps to one code string that is
+/// embedded in its component's `custom_id` as `{view_key}:{code}`.
+namespace discord
+
+/// A closed user event type. `@derive(discord.Event)` generates this impl for enums.
+pub trait Event {
+    fn code(a: Self) -> str
+}

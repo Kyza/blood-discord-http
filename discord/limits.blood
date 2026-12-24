@@ -1,0 +1,72 @@
+/// Discord's documented component limits, and the violations `discord.View.validate` and
+/// `discord.Modal.validate` report. Every limit is checked at runtime because the rendered view
+/// depends on state.
+namespace discord
+
+/// Total components on a message, including children and menu action items.
+pub const MAX_COMPONENTS: u64 = 40
+/// Total characters across all Text Display components in a message or modal.
+pub const MAX_TEXT_CHARS: u64 = 4000
+/// Children in one Action Row (buttons and overflow menus, or one select).
+pub const MAX_ROW_CHILDREN: u64 = 5
+/// Options in one String Select.
+pub const MAX_SELECT_OPTIONS: u64 = 25
+/// Top-level components in a modal.
+pub const MAX_MODAL_CHILDREN: u64 = 5
+/// Characters in a `custom_id`.
+pub const MAX_CUSTOM_ID_LEN: u64 = 100
+/// Characters in a Button label.
+pub const MAX_BUTTON_LABEL: u64 = 80
+/// Characters in a Label's label (and a modal title).
+pub const MAX_LABEL: u64 = 45
+/// Characters in a Label's description (and a Menu Action Item description).
+pub const MAX_DESCRIPTION: u64 = 100
+/// Menu Action Items across all groups of one Overflow Menu.
+pub const MAX_OVERFLOW_ITEMS: u64 = 8
+/// Items in one Collapsible.
+pub const MAX_COLLAPSIBLE_ITEMS: u64 = 10
+
+/// A broken Discord limit or structural rule, with the observed and allowed counts.
+@derive(Copy, std.Eq, std.Show)
+pub enum Violation {
+    TooManyComponents { got: u64, max: u64 },
+    TextTooLong { got: u64, max: u64 },
+    RowTooWide { got: u64, max: u64 },
+    RowEmpty,
+    RowSelectNotAlone { got: u64 },
+    SelectTooManyOptions { got: u64, max: u64 },
+    ModalTooManyChildren { got: u64, max: u64 },
+    ModalTooFewChildren { got: u64, min: u64 },
+    ModalTitleTooLong { got: u64, max: u64 },
+    CustomIdTooLong { got: u64, max: u64 },
+    ButtonLabelTooLong { got: u64, max: u64 },
+    MenuItemLabelTooLong { got: u64, max: u64 },
+    LabelTooLong { got: u64, max: u64 },
+    DescriptionTooLong { got: u64, max: u64 },
+    OverflowMenuTooWide { got: u64, max: u64 },
+    CollapsibleTooManyItems { got: u64, max: u64 },
+    RawInvalid,
+}
+
+/// Human-readable message for a violation.
+pub fn Violation.describe(v: Violation) -> str {
+    match v {
+        .TooManyComponents { got, max } => "too many components: ${got} (max ${max})",
+        .TextTooLong { got, max } => "text too long: ${got} characters (max ${max})",
+        .RowTooWide { got, max } => "action row too wide: ${got} children (max ${max})",
+        .RowEmpty => "action row has no children (min 1)",
+        .RowSelectNotAlone { got } => "a select menu must be the only child of its action row (got ${got})",
+        .SelectTooManyOptions { got, max } => "select menu has too many options: ${got} (max ${max})",
+        .ModalTooManyChildren { got, max } => "modal has too many components: ${got} (max ${max})",
+        .ModalTooFewChildren { got, min } => "modal has too few components: ${got} (min ${min})",
+        .ModalTitleTooLong { got, max } => "modal title too long: ${got} characters (max ${max})",
+        .CustomIdTooLong { got, max } => "custom_id too long: ${got} characters (max ${max})",
+        .ButtonLabelTooLong { got, max } => "button label too long: ${got} characters (max ${max})",
+        .MenuItemLabelTooLong { got, max } => "menu item label too long: ${got} characters (max ${max})",
+        .LabelTooLong { got, max } => "label too long: ${got} characters (max ${max})",
+        .DescriptionTooLong { got, max } => "description too long: ${got} characters (max ${max})",
+        .OverflowMenuTooWide { got, max } => "overflow menu too wide: ${got} items (max ${max})",
+        .CollapsibleTooManyItems { got, max } => "collapsible has too many items: ${got} (max ${max})",
+        .RawInvalid => "raw component is not valid JSON",
+    }
+}

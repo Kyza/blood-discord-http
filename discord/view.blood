@@ -1,0 +1,1304 @@
+/// Components V2 view builder: every message-capable component, serialized to Discord's
+/// component JSON. Interactive components take a typed event (`discord.Event`); their
+/// `custom_id` is `{view_key}:{event_code}`.
+namespace discord
+
+/// Discord component type codes (`components/reference.mdx`).
+@derive(std.Eq, std.Show, Copy)
+pub enum ComponentType {
+    ActionRow,
+    Button,
+    StringSelect,
+    TextInput,
+    UserSelect,
+    RoleSelect,
+    MentionableSelect,
+    ChannelSelect,
+    Section,
+    TextDisplay,
+    Thumbnail,
+    MediaGallery,
+    File,
+    Separator,
+    Container,
+    Label,
+    FileUpload,
+    RadioGroup,
+    CheckboxGroup,
+    Checkbox,
+    Collapsible,
+    OverflowMenu,
+    MenuActionItem,
+    ColorPicker,
+}
+
+/// Wire `type` number for a component type.
+pub fn ComponentType.code(t: ComponentType) -> u64 {
+    match t {
+        .ActionRow => 1u64,
+        .Button => 2u64,
+        .StringSelect => 3u64,
+        .TextInput => 4u64,
+        .UserSelect => 5u64,
+        .RoleSelect => 6u64,
+        .MentionableSelect => 7u64,
+        .ChannelSelect => 8u64,
+        .Section => 9u64,
+        .TextDisplay => 10u64,
+        .Thumbnail => 11u64,
+        .MediaGallery => 12u64,
+        .File => 13u64,
+        .Separator => 14u64,
+        .Container => 17u64,
+        .Label => 18u64,
+        .FileUpload => 19u64,
+        .RadioGroup => 21u64,
+        .CheckboxGroup => 22u64,
+        .Checkbox => 23u64,
+        .Collapsible => 24u64,
+        .OverflowMenu => 25u64,
+        .MenuActionItem => 26u64,
+        .ColorPicker => 28u64,
+    }
+}
+
+/// Button styles.
+@derive(std.Eq, std.Show, Copy)
+pub enum ButtonStyle {
+    Primary,
+    Secondary,
+    Success,
+    Danger,
+    Link,
+    Premium,
+}
+
+/// Wire `style` number for a button style.
+pub fn ButtonStyle.code(s: ButtonStyle) -> u64 {
+    match s {
+        .Primary => 1u64,
+        .Secondary => 2u64,
+        .Success => 3u64,
+        .Danger => 4u64,
+        .Link => 5u64,
+        .Premium => 6u64,
+    }
+}
+
+/// Text Input styles.
+@derive(std.Eq, std.Show, Copy)
+pub enum TextInputStyle {
+    Short,
+    Paragraph,
+}
+
+/// Wire `style` number for a text input style.
+pub fn TextInputStyle.code(s: TextInputStyle) -> u64 {
+    match s {
+        .Short => 1u64,
+        .Paragraph => 2u64,
+    }
+}
+
+/// Menu Action Item styles.
+@derive(std.Eq, std.Show, Copy)
+pub enum MenuActionItemStyle {
+    Default,
+    Danger,
+    Link,
+}
+
+/// Wire `style` number for a menu action item style.
+pub fn MenuActionItemStyle.code(s: MenuActionItemStyle) -> u64 {
+    match s {
+        .Default => 1u64,
+        .Danger => 2u64,
+        .Link => 3u64,
+    }
+}
+
+/// A partial emoji: `{"name": "🐜"}` or `{"name": "...", "id": "...", "animated": true}`.
+@derive(std.Eq, std.Show)
+pub struct Emoji {
+    pub name: Option<str> = .None,
+    pub id: Option<str> = .None,
+    pub animated: Option<bool> = .None,
+}
+
+/// A select option: `{label, value, description?, emoji?, default?}`.
+@derive(std.Eq, std.Show)
+pub struct SelectOption {
+    pub label: str,
+    pub value: str,
+    pub description: Option<str> = .None,
+    pub emoji: Option<Emoji> = .None,
+    pub default: Option<bool> = .None,
+}
+
+/// One Media Gallery entry.
+@derive(std.Eq, std.Show)
+pub struct GalleryItem {
+    pub url: str,
+    pub description: Option<str> = .None,
+    pub spoiler: Option<bool> = .None,
+}
+
+/// One Collapsible item: a label, optional description, initial expansion and its components.
+@derive(std.Eq, std.Show)
+pub struct CollapsibleItem {
+    pub label: str,
+    pub description: Option<str> = .None,
+    pub expanded: Option<bool> = .None,
+    pub components: Vec<Component> = [],
+}
+
+/// One Menu Action Item inside an Overflow Menu group.
+@derive(std.Eq, std.Show)
+pub struct MenuItem {
+    pub label: str,
+    pub event: Option<str> = .None,
+    pub custom_id: Option<str> = .None,
+    pub style: Option<u64> = .None,
+    pub description: Option<str> = .None,
+    pub url: Option<str> = .None,
+    pub emoji: Option<Emoji> = .None,
+    pub disabled: Option<bool> = .None,
+}
+
+/// One group of Menu Action Items in an Overflow Menu.
+@derive(std.Eq, std.Show)
+pub struct OverflowGroup {
+    pub label: Option<str> = .None,
+    pub components: Vec<MenuItem> = [],
+}
+
+/// A generic Discord component node. `kind` is a `ComponentType.code` value; `event` is the
+/// event code (from `discord.Event.code`) that becomes `custom_id = "{view_key}:{event}"`;
+/// `raw` holds a pre-serialized component from `discord.raw_component`.
+@derive(std.Eq, std.Show)
+pub struct Component {
+    pub kind: u64,
+    pub event: Option<str> = .None,
+    pub custom_id: Option<str> = .None,
+    pub label: Option<str> = .None,
+    pub style: Option<u64> = .None,
+    pub description: Option<str> = .None,
+    pub content: Option<str> = .None,
+    pub channel_types: Vec<u64> = [],
+    pub min_length: Option<u64> = .None,
+    pub max_length: Option<u64> = .None,
+    pub placeholder: Option<str> = .None,
+    pub options: Vec<SelectOption> = [],
+    pub min_values: Option<u64> = .None,
+    pub max_values: Option<u64> = .None,
+    pub required: Option<bool> = .None,
+    pub value: Option<str> = .None,
+    pub url: Option<str> = .None,
+    pub emoji: Option<Emoji> = .None,
+    pub checked: Option<bool> = .None,
+    pub default_color: Option<u64> = .None,
+    pub accent_color: Option<u64> = .None,
+    pub components: Vec<Component> = [],
+    pub accessory: Option<Box<Component>> = .None,
+    pub component: Option<Box<Component>> = .None,
+    pub media_url: Option<str> = .None,
+    pub gallery_items: Vec<GalleryItem> = [],
+    pub collapsible_items: Vec<CollapsibleItem> = [],
+    pub groups: Vec<OverflowGroup> = [],
+    pub spoiler: Option<bool> = .None,
+    pub divider: Option<bool> = .None,
+    pub spacing: Option<u64> = .None,
+    pub size: Option<u64> = .None,
+    pub disabled: Option<bool> = .None,
+    pub file_types: Vec<str> = [],
+    pub raw: Option<str> = .None,
+}
+
+// ── Content components ──────────────────────────────────────────────────────────────────────
+
+/// Text Display (type 10): markdown text.
+pub fn text(content: str) -> Component {
+    Component {
+        kind: ComponentType.code(.TextDisplay),
+        content: .Some(content.clone()),
+    }
+}
+
+/// Separator (type 14) with Discord's defaults (divider on, small spacing).
+pub fn separator() -> Component {
+    Component { kind: ComponentType.code(.Separator) }
+}
+
+/// Separator with an explicit divider and spacing (`1` small, `2` large).
+pub fn separator_styled(divider: bool, spacing: u64) -> Component {
+    Component {
+        kind: ComponentType.code(.Separator),
+        divider: .Some(divider),
+        spacing: .Some(spacing),
+    }
+}
+
+/// Thumbnail (type 11); usable as a Section accessory.
+pub fn thumbnail(url: str) -> Component {
+    Component {
+        kind: ComponentType.code(.Thumbnail),
+        media_url: .Some(url.clone()),
+    }
+}
+
+/// One Media Gallery item from a URL.
+pub fn gallery_item(url: str) -> GalleryItem {
+    GalleryItem { url: url.clone() }
+}
+
+/// One Media Gallery item with alt text.
+pub fn gallery_item_description(url: str, description: str) -> GalleryItem {
+    GalleryItem { url: url.clone(), description: .Some(description.clone()) }
+}
+
+/// Media Gallery (type 12) from plain URLs.
+pub fn media_gallery(move urls: Vec<str>) -> Component {
+    let items: Vec<GalleryItem> = []
+    for url in move urls {
+        items.push(GalleryItem { url })
+    }
+    Component {
+        kind: ComponentType.code(.MediaGallery),
+        gallery_items: items,
+    }
+}
+
+/// Media Gallery (type 12) from explicit items (descriptions and spoilers).
+pub fn media_gallery_items(move items: Vec<GalleryItem>) -> Component {
+    Component {
+        kind: ComponentType.code(.MediaGallery),
+        gallery_items: items,
+    }
+}
+
+/// File (type 13): displays an uploaded attachment via `attachment://<filename>`.
+pub fn file(url: str) -> Component {
+    Component {
+        kind: ComponentType.code(.File),
+        media_url: .Some(url.clone()),
+    }
+}
+
+/// A pre-serialized component object, emitted verbatim.
+pub fn raw_component(json: str) -> Component {
+    Component { kind: 0u64, raw: .Some(json.clone()) }
+}
+
+// ── Layout components ──────────────────────────────────────────────────────────────────────
+
+/// Action Row (type 1): up to 5 buttons/overflow menus, or one select.
+pub fn row(move children: Vec<Component>) -> Component {
+    Component {
+        kind: ComponentType.code(.ActionRow),
+        components: children,
+    }
+}
+
+/// Container (type 17): visually groups components, optional accent color.
+pub fn container(move children: Vec<Component>) -> Component {
+    Component {
+        kind: ComponentType.code(.Container),
+        components: children,
+    }
+}
+
+/// Section (type 9): text content plus an accessory (button, thumbnail, overflow menu).
+pub fn section(content: str, move accessory: Component) -> Component {
+    Component {
+        kind: ComponentType.code(.Section),
+        components: [text(content)],
+        accessory: .Some(std.Box.new<Component>(move accessory)),
+    }
+}
+
+/// One Collapsible item from a label and its children.
+pub fn collapsible_item(label: str, move children: Vec<Component>) -> CollapsibleItem {
+    CollapsibleItem { label: label.clone(), components: children }
+}
+
+/// One Collapsible item with a description.
+pub fn collapsible_item_description(label: str, description: str, move children: Vec<Component>) -> CollapsibleItem {
+    CollapsibleItem {
+        label: label.clone(),
+        description: .Some(description.clone()),
+        components: children,
+    }
+}
+
+/// Collapsible (type 24): 1-10 items.
+pub fn collapsible(move items: Vec<CollapsibleItem>) -> Component {
+    Component {
+        kind: ComponentType.code(.Collapsible),
+        collapsible_items: items,
+    }
+}
+
+/// An Overflow Menu group of menu action items.
+pub fn overflow_group(move items: Vec<MenuItem>) -> OverflowGroup {
+    OverflowGroup { components: items }
+}
+
+/// An Overflow Menu group with a header label.
+pub fn overflow_group_labeled(label: str, move items: Vec<MenuItem>) -> OverflowGroup {
+    OverflowGroup { label: .Some(label.clone()), components: items }
+}
+
+/// Overflow Menu (type 25): 1-8 groups, max 8 Menu Action Items total.
+pub fn overflow_menu(move groups: Vec<OverflowGroup>) -> Component {
+    Component {
+        kind: ComponentType.code(.OverflowMenu),
+        groups,
+    }
+}
+
+// ── Buttons ────────────────────────────────────────────────────────────────────────────────
+
+/// A Button (type 2) with the Primary style.
+pub fn button<E: Event>(label: str, event: E) -> Component {
+    button_style(label, event, .Primary)
+}
+
+/// A Button (type 2) with an explicit style.
+pub fn button_style<E: Event>(label: str, event: E, style: ButtonStyle) -> Component {
+    Component {
+        kind: ComponentType.code(.Button),
+        event: .Some(Event.code(event)),
+        label: .Some(label.clone()),
+        style: .Some(ButtonStyle.code(style)),
+    }
+}
+
+/// A link-style Button (type 2, style 5); does not send an interaction.
+pub fn link_button(label: str, url: str) -> Component {
+    Component {
+        kind: ComponentType.code(.Button),
+        label: .Some(label.clone()),
+        style: .Some(ButtonStyle.code(.Link)),
+        url: .Some(url.clone()),
+    }
+}
+
+// ── Select menus ──────────────────────────────────────────────────────────────────────────
+
+/// One String Select option.
+pub fn option(label: str, value: str) -> SelectOption {
+    SelectOption { label: label.clone(), value: value.clone() }
+}
+
+/// One String Select option with a description.
+pub fn option_description(label: str, value: str, description: str) -> SelectOption {
+    SelectOption {
+        label: label.clone(),
+        value: value.clone(),
+        description: .Some(description.clone()),
+    }
+}
+
+/// An emoji by unicode name, e.g. `emoji_name("🐜")`.
+pub fn emoji_name(name: str) -> Emoji {
+    Emoji { name: .Some(name.clone()) }
+}
+
+/// String Select (type 3).
+pub fn string_select<E: Event>(placeholder: str, move options: Vec<SelectOption>, event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.StringSelect),
+        event: .Some(Event.code(event)),
+        placeholder: optional_text(placeholder),
+        options,
+    }
+}
+
+/// User Select (type 5).
+pub fn user_select<E: Event>(placeholder: str, event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.UserSelect),
+        event: .Some(Event.code(event)),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+/// Role Select (type 6).
+pub fn role_select<E: Event>(placeholder: str, event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.RoleSelect),
+        event: .Some(Event.code(event)),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+/// Mentionable Select (type 7).
+pub fn mentionable_select<E: Event>(placeholder: str, event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.MentionableSelect),
+        event: .Some(Event.code(event)),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+/// Channel Select (type 8).
+pub fn channel_select<E: Event>(placeholder: str, event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.ChannelSelect),
+        event: .Some(Event.code(event)),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+// ── Overflow menu items ───────────────────────────────────────────────────────────────────
+
+/// A Menu Action Item (type 26) with the Default style.
+pub fn menu_item<E: Event>(label: str, event: E) -> MenuItem {
+    MenuItem {
+        label: label.clone(),
+        event: .Some(Event.code(event)),
+        style: .Some(MenuActionItemStyle.code(.Default)),
+    }
+}
+
+/// A Menu Action Item (type 26) with an explicit style.
+pub fn menu_item_style<E: Event>(label: str, event: E, style: MenuActionItemStyle) -> MenuItem {
+    MenuItem {
+        label: label.clone(),
+        event: .Some(Event.code(event)),
+        style: .Some(MenuActionItemStyle.code(style)),
+    }
+}
+
+/// A link-style Menu Action Item (type 26, style 3); does not send an interaction.
+pub fn menu_link(label: str, url: str) -> MenuItem {
+    MenuItem {
+        label: label.clone(),
+        style: .Some(MenuActionItemStyle.code(.Link)),
+        url: .Some(url.clone()),
+    }
+}
+
+// ── Fluent modifiers on Component ─────────────────────────────────────────────────────────
+
+/// Replaces a component's style with a button style code.
+pub fn Component.with_style(move c: Component, style: ButtonStyle) -> Component {
+    Component { style: .Some(ButtonStyle.code(style)), ..c }
+}
+
+/// Marks a component disabled.
+pub fn Component.disabled(move c: Component) -> Component {
+    Component { disabled: .Some(true), ..c }
+}
+
+/// Sets the disabled flag explicitly.
+pub fn Component.with_disabled(move c: Component, disabled: bool) -> Component {
+    Component { disabled: .Some(disabled), ..c }
+}
+
+/// Marks a Thumbnail, Media Gallery item or File as a spoiler.
+pub fn Component.spoiler(move c: Component) -> Component {
+    Component { spoiler: .Some(true), ..c }
+}
+
+/// Sets a Label's description.
+pub fn Component.with_description(move c: Component, description: str) -> Component {
+    Component { description: .Some(description.clone()), ..c }
+}
+
+/// Sets a component's placeholder.
+pub fn Component.with_placeholder(move c: Component, placeholder: str) -> Component {
+    Component { placeholder: .Some(placeholder.clone()), ..c }
+}
+
+/// Sets a select's `min_values` / `max_values`.
+pub fn Component.with_range(move c: Component, min_values: u64, max_values: u64) -> Component {
+    Component {
+        min_values: .Some(min_values),
+        max_values: .Some(max_values),
+        ..c
+    }
+}
+
+/// Sets whether a component is required.
+pub fn Component.with_required(move c: Component, required: bool) -> Component {
+    Component { required: .Some(required), ..c }
+}
+
+/// Sets a Text Input's `min_length` / `max_length`.
+pub fn Component.with_length(move c: Component, min_length: u64, max_length: u64) -> Component {
+    Component {
+        min_length: .Some(min_length),
+        max_length: .Some(max_length),
+        ..c
+    }
+}
+
+/// Sets a Channel Select's allowed channel types.
+pub fn Component.with_channel_types(move c: Component, move channel_types: Vec<u64>) -> Component {
+    Component { channel_types, ..c }
+}
+
+/// Sets a container's accent color (RGB, `0x000000`..`0xFFFFFF`).
+pub fn Component.with_accent(move c: Component, color: u64) -> Component {
+    Component { accent_color: .Some(color), ..c }
+}
+
+/// Sets a component's emoji.
+pub fn Component.with_emoji(move c: Component, move emoji: Emoji) -> Component {
+    Component { emoji: .Some(move emoji), ..c }
+}
+
+/// Sets a File Upload's accepted file types.
+pub fn Component.with_file_types(move c: Component, move file_types: Vec<str>) -> Component {
+    Component { file_types, ..c }
+}
+
+/// Sets a Thumbnail's size (0 large responsive, 1 large, 2 medium responsive, 3 medium, 4 small).
+pub fn Component.with_size(move c: Component, size: u64) -> Component {
+    Component { size: .Some(size), ..c }
+}
+
+/// Sets a Collapsible item's initial expansion state.
+pub fn CollapsibleItem.expanded(move item: CollapsibleItem) -> CollapsibleItem {
+    let CollapsibleItem { label, description, expanded: _, components } = move item
+    CollapsibleItem { label, description, expanded: .Some(true), components }
+}
+
+/// Sets a Collapsible item's description.
+pub fn CollapsibleItem.with_description(move item: CollapsibleItem, description: str) -> CollapsibleItem {
+    let CollapsibleItem { label, description: _, expanded, components } = move item
+    CollapsibleItem { label, description: .Some(description.clone()), expanded, components }
+}
+
+/// Sets a Menu Action Item's description.
+pub fn MenuItem.with_description(move item: MenuItem, description: str) -> MenuItem {
+    let MenuItem { label, event, custom_id, style, description: _, url, emoji, disabled } = move item
+    MenuItem {
+        label,
+        event,
+        custom_id,
+        style,
+        description: .Some(description.clone()),
+        url,
+        emoji,
+        disabled,
+    }
+}
+
+/// Sets a Menu Action Item's style.
+pub fn MenuItem.with_style(move item: MenuItem, style: MenuActionItemStyle) -> MenuItem {
+    let MenuItem { label, event, custom_id, style: _, description, url, emoji, disabled } = move item
+    MenuItem {
+        label,
+        event,
+        custom_id,
+        style: .Some(MenuActionItemStyle.code(style)),
+        description,
+        url,
+        emoji,
+        disabled,
+    }
+}
+
+/// Marks a Menu Action Item disabled.
+pub fn MenuItem.disabled(move item: MenuItem) -> MenuItem {
+    let MenuItem { label, event, custom_id, style, description, url, emoji, disabled: _ } = move item
+    MenuItem {
+        label,
+        event,
+        custom_id,
+        style,
+        description,
+        url,
+        emoji,
+        disabled: .Some(true),
+    }
+}
+
+/// Adds an emoji to a Select Option.
+pub fn SelectOption.with_emoji(move o: SelectOption, move emoji: Emoji) -> SelectOption {
+    let SelectOption { label, value, description, emoji: _, default } = move o
+    SelectOption { label, value, description, emoji: .Some(move emoji), default }
+}
+
+/// Marks a Select Option selected by default.
+pub fn SelectOption.selected(move o: SelectOption) -> SelectOption {
+    let SelectOption { label, value, description, emoji, default: _ } = move o
+    SelectOption { label, value, description, emoji, default: .Some(true) }
+}
+
+// ── View ────────────────────────────────────────────────────────────────────────────────────
+
+/// An ephemeral flag, one ephemeral bool, and the ordered top-level components.
+@derive(std.Eq, std.Show)
+pub struct View {
+    pub components: Vec<Component> = [],
+    pub ephemeral: bool = false,
+}
+
+/// An empty Components V2 view.
+pub fn view() -> View {
+    View {}
+}
+
+/// An empty Components V2 view (constructor form).
+pub fn View.new() -> View {
+    View {}
+}
+
+/// Appends a Text Display.
+pub fn View.text(move v: View, content: str) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.text(content))
+    View { components, ephemeral }
+}
+
+/// Appends an Action Row.
+pub fn View.row(move v: View, move children: Vec<Component>) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.row(move children))
+    View { components, ephemeral }
+}
+
+/// Appends a Container.
+pub fn View.container(move v: View, move children: Vec<Component>) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.container(move children))
+    View { components, ephemeral }
+}
+
+/// Appends a Section with one Text Display and an accessory.
+pub fn View.section(move v: View, content: str, move accessory: Component) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.section(content, move accessory))
+    View { components, ephemeral }
+}
+
+/// Appends a Separator.
+pub fn View.separator(move v: View) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.separator())
+    View { components, ephemeral }
+}
+
+/// Appends a Thumbnail (Discord only accepts it as a Section accessory).
+pub fn View.thumbnail(move v: View, url: str) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.thumbnail(url))
+    View { components, ephemeral }
+}
+
+/// Appends a Media Gallery from plain URLs.
+pub fn View.media_gallery(move v: View, move urls: Vec<str>) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.media_gallery(move urls))
+    View { components, ephemeral }
+}
+
+/// Appends a Media Gallery from explicit items.
+pub fn View.media_gallery_items(move v: View, move items: Vec<GalleryItem>) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.media_gallery_items(move items))
+    View { components, ephemeral }
+}
+
+/// Appends a File.
+pub fn View.file(move v: View, url: str) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.file(url))
+    View { components, ephemeral }
+}
+
+/// Appends a Collapsible.
+pub fn View.collapsible(move v: View, move items: Vec<CollapsibleItem>) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.collapsible(move items))
+    View { components, ephemeral }
+}
+
+/// Appends an Overflow Menu from groups.
+pub fn View.overflow_menu(move v: View, move groups: Vec<OverflowGroup>) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.overflow_menu(move groups))
+    View { components, ephemeral }
+}
+
+/// Appends an Overflow Menu with one unlabeled group of items.
+pub fn View.overflow_menu_items(move v: View, move items: Vec<MenuItem>) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.overflow_menu([discord.overflow_group(move items)]))
+    View { components, ephemeral }
+}
+
+/// Appends any prebuilt component.
+pub fn View.add(move v: View, move child: Component) -> View {
+    let View { components, ephemeral } = move v
+    components.push(move child)
+    View { components, ephemeral }
+}
+
+/// Appends a raw JSON component (`discord.raw_component`).
+pub fn View.raw(move v: View, json: str) -> View {
+    let View { components, ephemeral } = move v
+    components.push(discord.raw_component(json))
+    View { components, ephemeral }
+}
+
+/// Sets whether the message is ephemeral.
+pub fn View.ephemeral(move v: View, on: bool) -> View {
+    let View { components, ephemeral: _ } = move v
+    View { components, ephemeral: on }
+}
+
+/// Message flags: `IS_COMPONENTS_V2`, plus `EPHEMERAL` when ephemeral.
+pub fn View.flags(v: View) -> u64 {
+    if v.ephemeral {
+        FLAG_IS_COMPONENTS_V2 | FLAG_EPHEMERAL
+    } else {
+        FLAG_IS_COMPONENTS_V2
+    }
+}
+
+/// Evaluates `build` and appends its components.
+/// shortcut: the runtime owns the memo cache; this builder combinator always evaluates.
+pub fn View.memo<K>(move v: View, key: K, build: () -> Vec<Component>) -> View {
+    let _ = key
+    let View { components, ephemeral } = move v
+    let built: Vec<Component> = build()
+    for child in move built {
+        components.push(child)
+    }
+    View { components, ephemeral }
+}
+
+/// Appends the JSON array of this view's components. Every event-bound component's `custom_id`
+/// becomes `"{view_key}:{event_code}"`.
+pub fn View.components_json(v: View, view_key: str) -> str {
+    let parts: Vec<str> = []
+    for c in v.components {
+        parts.push(Component.to_json(c, view_key))
+    }
+    json_array(parts)
+}
+
+/// All Discord limit violations for this view under `view_key`.
+pub fn View.validate(v: View, view_key: str) -> Vec<Violation> {
+    let out: Vec<Violation> = []
+    let total: u64 = 0u64
+    let chars: u64 = 0u64
+    for c in v.components {
+        total += count_component(c)
+        chars += text_chars_component(c)
+    }
+    if total > MAX_COMPONENTS {
+        out.push(Violation.TooManyComponents { got: total, max: MAX_COMPONENTS })
+    }
+    if chars > MAX_TEXT_CHARS {
+        out.push(Violation.TextTooLong { got: chars, max: MAX_TEXT_CHARS })
+    }
+    for c in v.components {
+        validate_component(c, view_key, mut out)
+    }
+    out
+}
+
+/// Helper: an empty string means "omit the optional field".
+priv fn optional_text(s: str) -> Option<str> {
+    if s.len() == 0u64 { .None } else { .Some(s.clone()) }
+}
+
+// ── JSON serialization ────────────────────────────────────────────────────────────────────
+
+/// The component's emitted `custom_id`: the event-bound one takes precedence.
+pub fn Component.custom_id_of(c: Component, view_key: str) -> Option<str> {
+    if c.event is .Some(code) {
+        return .Some("${view_key}:${code}")
+    }
+    if c.custom_id is .Some(id) {
+        return .Some(id.clone())
+    }
+    .None
+}
+
+/// Serializes one component (recursively), resolving event-bound custom ids with `view_key`.
+pub fn Component.to_json(c: Component, view_key: str) -> str {
+    if c.raw is .Some(raw) {
+        return raw.clone()
+    }
+    let parts: Vec<str> = []
+    parts.push("\"type\":${c.kind}")
+    if c.event is .Some(code) {
+        parts.push("\"custom_id\":${json_str("${view_key}:${code}")}")
+    } else if c.custom_id is .Some(id) {
+        parts.push("\"custom_id\":${json_str(id)}")
+    }
+    if c.label is .Some(label) {
+        parts.push("\"label\":${json_str(label)}")
+    }
+    if c.style is .Some(style) {
+        parts.push("\"style\":${style}")
+    }
+    if c.description is .Some(description) {
+        parts.push("\"description\":${json_str(description)}")
+    }
+    if c.content is .Some(content) {
+        parts.push("\"content\":${json_str(content)}")
+    }
+    if c.channel_types.len() > 0u64 {
+        parts.push("\"channel_types\":${u64_array(c.channel_types)}")
+    }
+    if c.min_length is .Some(n) {
+        parts.push("\"min_length\":${n}")
+    }
+    if c.max_length is .Some(n) {
+        parts.push("\"max_length\":${n}")
+    }
+    if c.placeholder is .Some(placeholder) {
+        parts.push("\"placeholder\":${json_str(placeholder)}")
+    }
+    if c.options.len() > 0u64 {
+        parts.push("\"options\":${options_json(c.options)}")
+    }
+    if c.min_values is .Some(n) {
+        parts.push("\"min_values\":${n}")
+    }
+    if c.max_values is .Some(n) {
+        parts.push("\"max_values\":${n}")
+    }
+    if c.required is .Some(required) {
+        parts.push("\"required\":${required}")
+    }
+    if c.value is .Some(value) {
+        parts.push("\"value\":${json_str(value)}")
+    }
+    if c.url is .Some(url) {
+        parts.push("\"url\":${json_str(url)}")
+    }
+    if c.emoji is .Some(emoji) {
+        parts.push("\"emoji\":${emoji_json(emoji)}")
+    }
+    if c.checked is .Some(checked) {
+        parts.push("\"default\":${checked}")
+    }
+    if c.default_color is .Some(color) {
+        parts.push("\"default\":${color}")
+    }
+    if c.accent_color is .Some(color) {
+        parts.push("\"accent_color\":${color}")
+    }
+    if c.component is .Some(child) {
+        parts.push("\"component\":${Component.to_json(std.Box.get<Component>(child), view_key)}")
+    }
+    if c.components.len() > 0u64 || c.kind == ComponentType.code(.ActionRow) || c.kind == ComponentType.code(.Section) || c.kind == ComponentType.code(.Container) {
+        let children: Vec<str> = []
+        for child in c.components {
+            children.push(Component.to_json(child, view_key))
+        }
+        parts.push("\"components\":${json_array(children)}")
+    }
+    if c.accessory is .Some(accessory) {
+        parts.push("\"accessory\":${Component.to_json(std.Box.get<Component>(accessory), view_key)}")
+    }
+    if c.media_url is .Some(url) {
+        if c.kind == ComponentType.code(.File) {
+            parts.push("\"file\":{\"url\":${json_str(url)}}")
+        } else {
+            parts.push("\"media\":{\"url\":${json_str(url)}}")
+        }
+    }
+    if c.gallery_items.len() > 0u64 || c.kind == ComponentType.code(.MediaGallery) {
+        parts.push("\"items\":${gallery_items_json(c.gallery_items)}")
+    }
+    if c.collapsible_items.len() > 0u64 || c.kind == ComponentType.code(.Collapsible) {
+        parts.push("\"items\":${collapsible_items_json(c.collapsible_items, view_key)}")
+    }
+    if c.groups.len() > 0u64 || c.kind == ComponentType.code(.OverflowMenu) {
+        parts.push("\"groups\":${overflow_groups_json(c.groups, view_key)}")
+    }
+    if c.spoiler is .Some(spoiler) {
+        parts.push("\"spoiler\":${spoiler}")
+    }
+    if c.divider is .Some(divider) {
+        parts.push("\"divider\":${divider}")
+    }
+    if c.spacing is .Some(spacing) {
+        parts.push("\"spacing\":${spacing}")
+    }
+    if c.size is .Some(size) {
+        parts.push("\"size\":${size}")
+    }
+    if c.disabled is .Some(disabled) {
+        parts.push("\"disabled\":${disabled}")
+    }
+    if c.file_types.len() > 0u64 {
+        parts.push("\"file_types\":${str_array(c.file_types)}")
+    }
+    join_object(parts)
+}
+
+priv fn json_str(s: str) -> str {
+    std.json.encode<str>(s)
+}
+
+priv fn join_object(move parts: Vec<str>) -> str {
+    let s = "{"
+    let first = true
+    for part in move parts {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        s.push(part)
+    }
+    s.push("}")
+    s
+}
+
+priv fn json_array(move parts: Vec<str>) -> str {
+    let s = "["
+    let first = true
+    for part in move parts {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        s.push(part)
+    }
+    s.push("]")
+    s
+}
+
+priv fn u64_array(xs: Vec<u64>) -> str {
+    let s = "["
+    for i in 0..xs.len() {
+        if i > 0u64 {
+            s.push(",")
+        }
+        s.push("${xs[i]}")
+    }
+    s.push("]")
+    s
+}
+
+priv fn str_array(xs: Vec<str>) -> str {
+    let s = "["
+    for i in 0..xs.len() {
+        if i > 0u64 {
+            s.push(",")
+        }
+        s.push(json_str(xs[i]))
+    }
+    s.push("]")
+    s
+}
+
+priv fn emoji_json(e: Emoji) -> str {
+    let parts: Vec<str> = []
+    if e.name is .Some(name) {
+        parts.push("\"name\":${json_str(name)}")
+    }
+    if e.id is .Some(id) {
+        parts.push("\"id\":${json_str(id)}")
+    }
+    if e.animated is .Some(animated) {
+        parts.push("\"animated\":${animated}")
+    }
+    join_object(parts)
+}
+
+priv fn select_option_json(o: SelectOption) -> str {
+    let parts: Vec<str> = []
+    parts.push("\"label\":${json_str(o.label)}")
+    parts.push("\"value\":${json_str(o.value)}")
+    if o.description is .Some(description) {
+        parts.push("\"description\":${json_str(description)}")
+    }
+    if o.emoji is .Some(emoji) {
+        parts.push("\"emoji\":${emoji_json(emoji)}")
+    }
+    if o.default is .Some(default) {
+        parts.push("\"default\":${default}")
+    }
+    join_object(parts)
+}
+
+priv fn options_json(options: Vec<SelectOption>) -> str {
+    let parts: Vec<str> = []
+    for o in options {
+        parts.push(select_option_json(o))
+    }
+    json_array(parts)
+}
+
+priv fn gallery_items_json(items: Vec<GalleryItem>) -> str {
+    let parts: Vec<str> = []
+    for item in items {
+        let fields: Vec<str> = []
+        fields.push("\"media\":{\"url\":${json_str(item.url)}}")
+        if item.description is .Some(description) {
+            fields.push("\"description\":${json_str(description)}")
+        }
+        if item.spoiler is .Some(spoiler) {
+            fields.push("\"spoiler\":${spoiler}")
+        }
+        parts.push(join_object(fields))
+    }
+    json_array(parts)
+}
+
+priv fn collapsible_items_json(items: Vec<CollapsibleItem>, view_key: str) -> str {
+    let parts: Vec<str> = []
+    for item in items {
+        let fields: Vec<str> = []
+        fields.push("\"label\":${json_str(item.label)}")
+        if item.description is .Some(description) {
+            fields.push("\"description\":${json_str(description)}")
+        }
+        if item.expanded is .Some(expanded) {
+            fields.push("\"expanded\":${expanded}")
+        }
+        let children: Vec<str> = []
+        for child in item.components {
+            children.push(Component.to_json(child, view_key))
+        }
+        fields.push("\"components\":${json_array(children)}")
+        parts.push(join_object(fields))
+    }
+    json_array(parts)
+}
+
+priv fn menu_item_json(item: MenuItem, view_key: str) -> str {
+    let parts: Vec<str> = []
+    parts.push("\"type\":${ComponentType.code(.MenuActionItem)}")
+    if item.event is .Some(code) {
+        parts.push("\"custom_id\":${json_str("${view_key}:${code}")}")
+    } else if item.custom_id is .Some(id) {
+        parts.push("\"custom_id\":${json_str(id)}")
+    }
+    parts.push("\"label\":${json_str(item.label)}")
+    if item.style is .Some(style) {
+        parts.push("\"style\":${style}")
+    }
+    if item.description is .Some(description) {
+        parts.push("\"description\":${json_str(description)}")
+    }
+    if item.url is .Some(url) {
+        parts.push("\"url\":${json_str(url)}")
+    }
+    if item.emoji is .Some(emoji) {
+        parts.push("\"emoji\":${emoji_json(emoji)}")
+    }
+    if item.disabled is .Some(disabled) {
+        parts.push("\"disabled\":${disabled}")
+    }
+    join_object(parts)
+}
+
+priv fn overflow_groups_json(groups: Vec<OverflowGroup>, view_key: str) -> str {
+    let parts: Vec<str> = []
+    for group in groups {
+        let fields: Vec<str> = []
+        if group.label is .Some(label) {
+            fields.push("\"label\":${json_str(label)}")
+        }
+        let items: Vec<str> = []
+        for item in group.components {
+            items.push(menu_item_json(item, view_key))
+        }
+        fields.push("\"components\":${json_array(items)}")
+        parts.push(join_object(fields))
+    }
+    json_array(parts)
+}
+
+// ── Validation ────────────────────────────────────────────────────────────────────────────
+
+/// A child component kept in a box (Label child, Section accessory) as an owned value.
+priv fn unbox(c: Box<Component>) -> Component {
+    std.Box.get<Component>(c)
+}
+
+/// Total components in one component subtree: the node itself, its children, accessory, Label
+/// child, collapsible item children and Menu Action Items.
+pub fn count_component(c: Component) -> u64 {
+    let n = 1u64
+    for child in c.components {
+        n += count_component(child)
+    }
+    if c.accessory is .Some(accessory) {
+        n += count_component(unbox(accessory))
+    }
+    if c.component is .Some(child) {
+        n += count_component(unbox(child))
+    }
+    for item in c.collapsible_items {
+        for child in item.components {
+            n += count_component(child)
+        }
+    }
+    for group in c.groups {
+        n += group.components.len()
+    }
+    n
+}
+
+/// Characters in all Text Display components in one subtree.
+pub fn text_chars_component(c: Component) -> u64 {
+    let n = 0u64
+    if c.kind == ComponentType.code(.TextDisplay) {
+        if c.content is .Some(content) {
+            n += std.text.char_count(content)
+        }
+    }
+    for child in c.components {
+        n += text_chars_component(child)
+    }
+    if c.accessory is .Some(accessory) {
+        n += text_chars_component(unbox(accessory))
+    }
+    if c.component is .Some(child) {
+        n += text_chars_component(unbox(child))
+    }
+    for item in c.collapsible_items {
+        for child in item.components {
+            n += text_chars_component(child)
+        }
+    }
+    n
+}
+
+priv fn is_select(kind: u64) -> bool {
+    kind == ComponentType.code(.StringSelect)
+        || kind == ComponentType.code(.UserSelect)
+        || kind == ComponentType.code(.RoleSelect)
+        || kind == ComponentType.code(.MentionableSelect)
+        || kind == ComponentType.code(.ChannelSelect)
+}
+
+/// Checks an emitted `custom_id` (event-bound `{view_key}:{code}` or explicit) against 100 chars.
+priv fn check_custom_id(view_key: str, event: Option<str>, explicit: Option<str>, mut out: Vec<Violation>) {
+    if event is .Some(code) {
+        let total: u64 = std.text.char_count(view_key) + 1u64 + std.text.char_count(code)
+        if total > MAX_CUSTOM_ID_LEN {
+            out.push(Violation.CustomIdTooLong { got: total, max: MAX_CUSTOM_ID_LEN })
+        }
+    } else if explicit is .Some(id) {
+        let total: u64 = std.text.char_count(id)
+        if total > MAX_CUSTOM_ID_LEN {
+            out.push(Violation.CustomIdTooLong { got: total, max: MAX_CUSTOM_ID_LEN })
+        }
+    }
+}
+
+/// Checks one component subtree, appending violations in document order.
+pub fn validate_component(c: Component, view_key: str, mut out: Vec<Violation>) {
+    check_custom_id(view_key, c.event, c.custom_id, mut out)
+
+    if c.kind == ComponentType.code(.Button) {
+        if c.label is .Some(label) {
+            let n: u64 = std.text.char_count(label)
+            if n > MAX_BUTTON_LABEL {
+                out.push(Violation.ButtonLabelTooLong { got: n, max: MAX_BUTTON_LABEL })
+            }
+        }
+    }
+
+    if c.kind == ComponentType.code(.Label) {
+        if c.label is .Some(label) {
+            let n: u64 = std.text.char_count(label)
+            if n > MAX_LABEL {
+                out.push(Violation.LabelTooLong { got: n, max: MAX_LABEL })
+            }
+        }
+        if c.description is .Some(description) {
+            let n: u64 = std.text.char_count(description)
+            if n > MAX_DESCRIPTION {
+                out.push(Violation.DescriptionTooLong { got: n, max: MAX_DESCRIPTION })
+            }
+        }
+    }
+
+    if c.kind == ComponentType.code(.ActionRow) {
+        let n: u64 = c.components.len()
+        if n == 0u64 {
+            out.push(Violation.RowEmpty)
+        }
+        if n > MAX_ROW_CHILDREN {
+            out.push(Violation.RowTooWide { got: n, max: MAX_ROW_CHILDREN })
+        }
+        let has_select = false
+        for child in c.components {
+            if is_select(child.kind) {
+                has_select = true
+            }
+        }
+        if has_select && n != 1u64 {
+            out.push(Violation.RowSelectNotAlone { got: n })
+        }
+    }
+
+    if c.kind == ComponentType.code(.StringSelect) {
+        let n: u64 = c.options.len()
+        if n > MAX_SELECT_OPTIONS {
+            out.push(Violation.SelectTooManyOptions { got: n, max: MAX_SELECT_OPTIONS })
+        }
+    }
+
+    if c.kind == ComponentType.code(.Collapsible) {
+        let n: u64 = c.collapsible_items.len()
+        if n > MAX_COLLAPSIBLE_ITEMS {
+            out.push(Violation.CollapsibleTooManyItems { got: n, max: MAX_COLLAPSIBLE_ITEMS })
+        }
+    }
+
+    if c.kind == ComponentType.code(.OverflowMenu) {
+        let total: u64 = 0u64
+        for group in c.groups {
+            total += group.components.len()
+            for item in group.components {
+                check_custom_id(view_key, item.event, item.custom_id, mut out)
+                let n: u64 = std.text.char_count(item.label)
+                if n > MAX_BUTTON_LABEL {
+                    out.push(Violation.MenuItemLabelTooLong { got: n, max: MAX_BUTTON_LABEL })
+                }
+                if item.description is .Some(description) {
+                    let d: u64 = std.text.char_count(description)
+                    if d > MAX_DESCRIPTION {
+                        out.push(Violation.DescriptionTooLong { got: d, max: MAX_DESCRIPTION })
+                    }
+                }
+            }
+        }
+        if total > MAX_OVERFLOW_ITEMS {
+            out.push(Violation.OverflowMenuTooWide { got: total, max: MAX_OVERFLOW_ITEMS })
+        }
+    }
+
+    if c.raw is .Some(raw) {
+        let valid: bool = try {
+            let _: std.json.Value = std.json.Value.parse(raw)?
+            true
+        } catch {
+            std.json.Bad { .. } => false
+        }
+        if !valid {
+            out.push(Violation.RawInvalid)
+        }
+    }
+
+    for child in c.components {
+        validate_component(child, view_key, mut out)
+    }
+    if c.accessory is .Some(accessory) {
+        validate_component(unbox(accessory), view_key, mut out)
+    }
+    if c.component is .Some(child) {
+        validate_component(unbox(child), view_key, mut out)
+    }
+    for item in c.collapsible_items {
+        for child in item.components {
+            validate_component(child, view_key, mut out)
+        }
+    }
+}

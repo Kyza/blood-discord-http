@@ -1,3 +1,4 @@
+/// The Discord library workspace: one library package, `discord`.
 Workspace {
     members: ["discord"]
     grants: [

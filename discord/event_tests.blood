@@ -1,0 +1,34 @@
+/// Tests for the Event trait and its use as a generic bound.
+namespace discord
+
+@derive(Copy)
+priv enum PingEvent {
+    Ping,
+    Pong { n: u64 },
+}
+
+impl Event for PingEvent {
+    fn code(a: Self) -> str {
+        match a {
+            .Ping => "Ping",
+            .Pong { .. } => "Pong",
+        }
+    }
+}
+
+priv fn code_of<E: Event>(event: E) -> str {
+    Event.code(event)
+}
+
+test "Event.code returns the variant code" {
+    assert Event.code(PingEvent.Ping) == "Ping"
+    assert PingEvent.Ping.code() == "Ping"
+    assert PingEvent.Pong { n: 3u64 }.code() == "Pong"
+}
+
+test "Event bound works through a generic helper and into a component" {
+    assert code_of(PingEvent.Ping) == "Ping"
+    let b: Component = discord.button("Ping", PingEvent.Ping)
+    assert b.event == .Some("Ping")
+    assert b.kind == ComponentType.code(.Button)
+}
