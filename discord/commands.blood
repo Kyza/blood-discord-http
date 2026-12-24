@@ -181,15 +181,12 @@ priv struct CommandDefs {
     priv config_def: std.meta.Def,
     priv view_record_def: std.meta.Def,
     priv interaction_def: std.meta.Def,
-    priv command_option_def: std.meta.Def,
     priv event_input_def: std.meta.Def,
     priv user_def: std.meta.Def,
     priv message_def: std.meta.Def,
     priv opt_def: std.meta.Def,
     priv vec_def: std.meta.Def,
     priv http_app_def: std.meta.Def,
-    priv router_builder_def: std.meta.Def,
-    priv request_def: std.meta.Def,
     priv response_def: std.meta.Def,
     priv method_def: std.meta.Def,
     priv session_def: std.meta.Def,
@@ -1928,15 +1925,12 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
     let config_def: std.meta.Def = std.meta.declared_use(s, "discord.Config")?
     let view_record_def: std.meta.Def = std.meta.declared_use(s, "discord.ViewRecord")?
     let interaction_def: std.meta.Def = std.meta.declared_use(s, "discord.Interaction")?
-    let command_option_def: std.meta.Def = std.meta.declared_use(s, "discord.CommandOption")?
     let event_input_def: std.meta.Def = std.meta.declared_use(s, "discord.EventInput")?
     let user_def: std.meta.Def = std.meta.declared_use(s, "discord.User")?
     let message_def: std.meta.Def = std.meta.declared_use(s, "discord.Message")?
     let opt_def: std.meta.Def = std.meta.declared_use(s, "std.Option")?
     let vec_def: std.meta.Def = std.meta.declared_use(s, "std.Vec")?
     let http_app_def: std.meta.Def = std.meta.declared_use(s, "http.App")?
-    let router_builder_def: std.meta.Def = std.meta.declared_use(s, "http.RouterBuilder")?
-    let request_def: std.meta.Def = std.meta.declared_use(s, "http.Request")?
     let response_def: std.meta.Def = std.meta.declared_use(s, "http.Response")?
     let method_def: std.meta.Def = std.meta.declared_use(s, "http.Method")?
     let session_def: std.meta.Def = std.meta.declared_use(s, "discord.Session")?
@@ -2005,15 +1999,12 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
         config_def,
         view_record_def,
         interaction_def,
-        command_option_def,
         event_input_def,
         user_def,
         message_def,
         opt_def,
         vec_def,
         http_app_def,
-        router_builder_def,
-        request_def,
         response_def,
         method_def,
         session_def,
@@ -2316,14 +2307,9 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         Config,
         ViewRecord,
         Interaction,
-        CommandOption,
         User,
         Message,
-        Choice,
-        RawEvent,
         http.App,
-        http.RouterBuilder,
-        http.Request,
         http.Response,
         http.Method,
         Session,
