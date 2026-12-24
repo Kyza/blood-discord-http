@@ -832,7 +832,9 @@ pub fn apply_render<S: std.Json>(
                     let touched: ViewRecord = rec.touch(now, config.view_ttl_ns)
                     let saved: ViewRecord = touched
                     saved.state_json = std.json.encode<S>(state)
-                    saved.rendered_json = rendered.clone()
+                    if changed {
+                        saved.rendered_json = rendered.clone()
+                    }
                     if saved.channel_id == "" {
                         saved.channel_id = interaction_channel_id(interaction)
                     }
