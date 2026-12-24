@@ -1,4 +1,4 @@
-# blood-discord — design
+# blood-discord-http — design
 
 Settled decisions for a reactive Discord UI library in Blood. Discord contract facts come from
 `github.com/discord/discord-api-docs` @ main (cloned 2026-12-23). Blood facts come from Blood
@@ -7,10 +7,16 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 
 ## Repo and layout
 
-- Repo: `~/Projects/blood-discord`, default branch `trunk`.
+- Repo: `~/Projects/blood-discord-http` (rename from `~/Projects/blood-discord` once the
+  in-flight worktree finishes), default branch `trunk`.
   - `~/Documents/GitHub` does not exist on this box; `~/Projects` is where the git repos live.
+- Library name: Blood package `discord_http` (repo `blood-discord-http`), named after Discord's
+  "HTTP Interactions" mode (`BOT_HTTP_INTERACTIONS` user flag, `developers/platform/interactions.mdx`
+  `## HTTP Interactions`). The code namespace stays `discord` (verified: package name and
+  namespace are independent in Blood; package `foo_bar` with `namespace foo` was called from a
+  consumer as `foo.hi()`).
 - `workspace.blood` members:
-  - `discord/` — the library package `discord` (core models, Ed25519, reactive runtime,
+  - `discord/` — the library package `discord_http` (core models, Ed25519, reactive runtime,
     View/Components V2 builders, Store, testkit, native `pkg/http` adapter, Workers wasm adapter).
   - `examples/counter/` — native example bot (`counter_bot`): counter buttons, poll buttons,
     modal (rename), autocomplete, `background: true` slow command.
