@@ -3,7 +3,8 @@
 ///
 /// The generated code (from `@derive(discord_http.Commands)`) supplies the typed glue for the user's
 /// service: it dispatches commands, routes component/modal events to the UI type named by
-/// `ViewRecord.ui` and calls `discord_http.ui_view` / `discord_http.ui_update`. The runtime owns
+/// `ViewRecord.ui` and calls `discord_http.ui_view` / `discord_http.ui_update` with the
+/// interaction's `Context`. The runtime owns
 /// everything generic: HTTP responses, the `ViewRecord` lifecycle, and the `Update<S>` effects.
 namespace discord_http
 
@@ -39,7 +40,8 @@ pub struct EventField {
     pub bool_value: bool = false
 }
 
-/// The interaction payload handed to `Ui.update` and generated event decoders.
+/// The interaction payload handed to `Ui.update` next to the interaction `Context` and to
+/// generated event decoders.
 pub struct EventInput {
     pub custom_id: str = ""
     /// The event code: the part of `custom_id` after its first `:` (`""` when absent).
@@ -721,7 +723,8 @@ pub fn initial_response<S: std.Json + Ui>(
     ui: str,
     ephemeral: bool,
 ) -> http.Response needs { Store, std.sys.Clock, std.Log } {
-    let view: View = ui_view<S>(state)
+    let ctx: Context = Context.from_interaction(interaction)
+    let view: View = ui_view<S>(ctx, state)
     let v: View = if ephemeral { view.clone().ephemeral(true) } else { view.clone() }
     let view_key: str = interaction.id.clone()
     let violations: Vec<Violation> = v.validate(view_key)
@@ -759,7 +762,8 @@ pub fn apply_render<S: std.Json + Ui>(
     ui: str,
     ephemeral: bool,
 ) -> http.Response needs { Store, std.sys.Clock, std.Log } {
-    let view: View = ui_view<S>(state)
+    let ctx: Context = Context.from_interaction(interaction)
+    let view: View = ui_view<S>(ctx, state)
     let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
     let v: View = if make_ephemeral { view.clone().ephemeral(true) } else { view.clone() }
     match record {
@@ -808,7 +812,8 @@ pub fn apply_deactivate<S: std.Json + Ui>(
     state: S,
     ephemeral: bool,
 ) -> http.Response needs { Store, std.Log } {
-    let view: View = ui_view<S>(state)
+    let ctx: Context = Context.from_interaction(interaction)
+    let view: View = ui_view<S>(ctx, state)
     let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
     let disabled_view: View = view.clone().disable_interactive()
     let v: View = if make_ephemeral { disabled_view.ephemeral(true) } else { disabled_view }

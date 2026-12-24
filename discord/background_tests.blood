@@ -24,7 +24,8 @@ pub enum BgNoteEvent {
 }
 
 impl discord_http.Ui for BgState {
-    fn view(state: BgState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: BgState) -> discord_http.View {
+        let _ = ctx
         if state.bad {
             let v: discord_http.View = discord_http.view()
             for i in 0..41u64 {
@@ -35,7 +36,8 @@ impl discord_http.Ui for BgState {
         discord_http.view().text("slow ${state.label}")
     }
 
-    fn update(state: BgState, input: discord_http.EventInput) -> discord_http.Update<BgState> {
+    fn update(ctx: discord_http.Context, state: BgState, input: discord_http.EventInput) -> discord_http.Update<BgState> {
+        let _ = ctx
         let _ = input
         discord_http.Update.Render { state: state.clone() }
     }
@@ -43,17 +45,47 @@ impl discord_http.Ui for BgState {
 
 /// A second UI type used by a background command: its own state and event enum.
 impl discord_http.Ui for BgNote {
-    fn view(state: BgNote) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: BgNote) -> discord_http.View {
+        let _ = ctx
         discord_http.view()
             .text("note ${state.text}")
             .row([discord_http.button("Shout", BgNoteEvent.Shout)])
     }
 
-    fn update(state: BgNote, input: discord_http.EventInput) -> discord_http.Update<BgNote> {
+    fn update(ctx: discord_http.Context, state: BgNote, input: discord_http.EventInput) -> discord_http.Update<BgNote> {
+        let _ = ctx
         match BgNoteEvent.decode(input.code, input) {
             .Some(.Shout) => discord_http.Update.Render { state: BgNote { text: "${state.text}!" } },
             .None => discord_http.Update.Render { state: state.clone() },
         }
+    }
+}
+
+/// UI state that proves the background worker passes the interaction Context to `Ui.view`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct BgCtx {
+    pub label: str = "",
+}
+
+impl discord_http.Ui for BgCtx {
+    fn view(ctx: discord_http.Context, state: BgCtx) -> discord_http.View {
+        let guild: str = match ctx.guild_id {
+            .Some(value) => value.clone(),
+            .None => "",
+        }
+        let locale: str = match ctx.locale {
+            .Some(value) => value.clone(),
+            .None => "",
+        }
+        discord_http.view().text(
+            "ctx ${state.label} uid=${ctx.user_id} user=${ctx.username} iid=${ctx.interaction_id} guild=${guild} locale=${locale}",
+        )
+    }
+
+    fn update(ctx: discord_http.Context, state: BgCtx, input: discord_http.EventInput) -> discord_http.Update<BgCtx> {
+        let _ = ctx
+        let _ = input
+        discord_http.Update.Render { state: state.clone() }
     }
 }
 
@@ -86,6 +118,15 @@ pub service BgUi {
 
     @discord_http.command(description: "Background note", background: true)
     fn note(@discord_http.option.Option(description: "Text") text: str) -> BgNote
+
+    @discord_http.command(description: "Background context", background: true)
+    fn ctx_job() -> BgCtx
+
+    @discord_http.command(description: "Background context update", background: true)
+    fn ctx_job_update() -> discord_http.Update<BgCtx>
+
+    @discord_http.command(description: "Background context deactivate", background: true)
+    fn ctx_job_deactivate() -> discord_http.Update<BgCtx>
 }
 
 pub layer BgUi.Live: BgUi, BgProbe needs { discord_http.Session } {
@@ -129,6 +170,18 @@ pub layer BgUi.Live: BgUi, BgProbe needs { discord_http.Session } {
 
     fn note(text: str) -> BgNote {
         BgNote { text: text.clone() }
+    }
+
+    fn ctx_job() -> BgCtx {
+        BgCtx { label: "job" }
+    }
+
+    fn ctx_job_update() -> discord_http.Update<BgCtx> {
+        discord_http.Update.Render { state: BgCtx { label: "update" } }
+    }
+
+    fn ctx_job_deactivate() -> discord_http.Update<BgCtx> {
+        discord_http.Update.Deactivate { state: BgCtx { label: "done" } }
     }
 
     fn runs() -> u64 {
@@ -492,6 +545,49 @@ test "a full background queue answers ephemeral failed and runs nothing" {
         assert bg_response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
         assert BgProbe.runs() == 0u64
         assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}
+
+test "background command's Ui receives the interaction Context" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        BgUi.App,
+        BgUi.Background,
+        BgUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let body: str = "{\"id\":\"630\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"guild_id\":\"g6\",\"channel_id\":\"446\",\"locale\":\"ko-KR\",\"user\":{\"id\":\"u6\",\"username\":\"worker\"},\"data\":{\"id\":\"900\",\"name\":\"ctx_job\",\"type\":1,\"options\":[]}}"
+        assert bg_response_text(bg_post(body)) == "{\"type\":5}"
+        discord_http.BackgroundHandler.run(discord_http.Background.take()?)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert bg_request_json(reqs[0]).contains("ctx job uid=u6 user=worker iid=630 guild=g6 locale=ko-KR")
+
+        let upd_body: str = "{\"id\":\"631\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"guild_id\":\"g7\",\"channel_id\":\"447\",\"locale\":\"nl-NL\",\"user\":{\"id\":\"u7\",\"username\":\"worker2\"},\"data\":{\"id\":\"900\",\"name\":\"ctx_job_update\",\"type\":1,\"options\":[]}}"
+        assert bg_response_text(bg_post(upd_body)) == "{\"type\":5}"
+        discord_http.BackgroundHandler.run(discord_http.Background.take()?)
+        let reqs2: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs2.len() == 2u64
+        assert bg_request_json(reqs2[1]).contains("ctx update uid=u7 user=worker2 iid=631 guild=g7 locale=nl-NL")
+
+        let deact_body: str = "{\"id\":\"632\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"guild_id\":\"g8\",\"channel_id\":\"448\",\"locale\":\"sv-SE\",\"user\":{\"id\":\"u8\",\"username\":\"worker3\"},\"data\":{\"id\":\"900\",\"name\":\"ctx_job_deactivate\",\"type\":1,\"options\":[]}}"
+        assert bg_response_text(bg_post(deact_body)) == "{\"type\":5}"
+        discord_http.BackgroundHandler.run(discord_http.Background.take()?)
+        let reqs3: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs3.len() == 3u64
+        assert bg_request_json(reqs3[2]).contains("ctx done uid=u8 user=worker3 iid=632 guild=g8 locale=sv-SE")
     }
 }
 

@@ -185,9 +185,10 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   shape: unit variant -> `"Inc"`, payload variant -> `{"Pick":{"values":["a","b"]}}`,
   `Option.None` -> `null`, `@std.Json(omit_empty: true)` omits `None` keys; deriver can read
   `op.sig.return_type` via `std.meta.ty_node(s, ty)` / `std.meta.def_info(s, def).path`.
-  Static trait dispatch (`fn call_view<S: Ui>(state: S) -> str { Ui.view(state) }`) and
+  Static trait dispatch (`fn call_view<S: Ui>(ctx: Context, state: S) -> str { Ui.view(ctx, state) }`) and
   `Update<Self>` as a trait method return work; a `Ui` impl method cannot declare `needs` or
-  `fails` (compiler: "impl method `update` cannot declare `needs`; traits are strictly pure").
+  `fails` (compiler: "impl method `update` cannot declare `needs`; traits are strictly pure"),
+  so the interaction Context is passed as the first parameter instead.
   Report: `discord-research/blood-view-probe.md`.
 - WASM (Workers):
   - Build: `BLOOD_WASM_LD=.../wasm-ld blood build <pkg>.main --target wasm32-unknown-unknown --emit cdylib -o <pkg>.wasm`.
@@ -242,7 +243,7 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
 - `discord_http.Context` — request-scoped view of the current interaction: interaction_id,
   application_id, user/member, guild_id, channel_id, message_id, locale, guild_locale,
   app_permissions, raw `discord_http.Interaction`. Read via `discord_http.context()` (needs
-  `discord_http.Session`).
+  `discord_http.Session`) in command methods, or received as `ctx` by `Ui.view` / `Ui.update`.
 - `discord_http.Session` — service: `fn current() -> discord_http.Context`.
 - `discord_http.Reply` / `discord_http.InteractionResponse` — `{type, data}` covering PONG 1, message 4,
   defer message 5, defer update 6, update message 7, autocomplete 8, modal 9. Reply helpers
@@ -271,10 +272,12 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   - `discord_http.raw_component(json: str)` escape hatch.
   - `view.validate() -> Vec<discord_http.Violation>`.
   - `discord_http.RawEvent { custom_id, component_type, values, resolved_json }`.
-- `discord_http.Ui` — the per-UI contract (`discord/ui.blood`): `fn view(state: Self) -> discord_http.View`
-  and `fn update(state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>`.
-  Every UI state type implements it (plus `std.Json`); generic helpers `discord_http.ui_view<S: Ui>(state)`
-  and `discord_http.ui_update<S: Ui>(state, input)` are what the generated code calls. Impl
+- `discord_http.Ui` — the per-UI contract (`discord/ui.blood`): `fn view(ctx: discord_http.Context, state: Self) -> discord_http.View`
+  and `fn update(ctx: discord_http.Context, state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>`.
+  Every UI state type implements it (plus `std.Json`); generic helpers `discord_http.ui_view<S: Ui>(ctx, state)`
+  and `discord_http.ui_update<S: Ui>(ctx, state, input)` are what the generated code calls. `ctx` is built from the
+  interaction being handled (`Context.from_interaction(interaction)`), so command views see the invoker, component/modal
+  updates see the clicker/submitter, and background views see the queued interaction. Impl
   methods are pure (Blood refuses `needs` on impl methods), so they cannot call services.
 - `discord_http.EventInput` — the payload handed to `Ui.update`: `{ custom_id, code, component_type,
   values, resolved_json, fields }`; `code` is the part of `custom_id` after its first `:`.
@@ -397,8 +400,8 @@ Each UI type implements the `discord_http.Ui` trait next to its `std.Json` deriv
 
 ```blood
 impl discord_http.Ui for Counter {
-    fn view(state: Counter) -> discord_http.View { ... }
-    fn update(state: Counter, input: discord_http.EventInput) -> discord_http.Update<Counter> {
+    fn view(ctx: discord_http.Context, state: Counter) -> discord_http.View { ... }
+    fn update(ctx: discord_http.Context, state: Counter, input: discord_http.EventInput) -> discord_http.Update<Counter> {
         match CounterEvent.decode(input.code, input) { ... }
     }
 }
@@ -420,14 +423,15 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   Two commands may share one UI type; two different UI types never share a tag (the tag is the
   def's path).
 - Runtime dispatch: a command interaction runs the command, stores the record with `ui = <tag>`,
-  renders via `discord_http.ui_view(state)`, validates and responds type 4 (or applies the
+  renders via `discord_http.ui_view(ctx, state)` with `ctx = Context.from_interaction(interaction)`,
+  validates and responds type 4 (or applies the
   `Update` effect through `discord_http.apply_ui_update`). On MESSAGE_COMPONENT / MODAL_SUBMIT the
   runtime builds the `EventInput` (`discord_http.component_event_input` /
-  `modal_event_input`), loads the record (`discord_http.load_input_record`), matches
+  `modal_event_input`) and `ctx`, loads the record (`discord_http.load_input_record`), matches
   `record.ui` to a UI type, decodes `record.state_json` into it, calls
-  `discord_http.ui_update(state, input)` and applies the returned `Update<S>` with the existing
+  `discord_http.ui_update(ctx, state, input)` and applies the returned `Update<S>` with the existing
   generic helpers (`apply_render`, `apply_deactivate`, `apply_modal`, `apply_reply`,
-  `apply_followup`). Missing/expired record -> ephemeral `config.strings.expired`; unknown `ui`
+  `apply_followup`), each building `ctx` from the interaction for its `ui_view` call. Missing/expired record -> ephemeral `config.strings.expired`; unknown `ui`
   tag -> ephemeral `config.strings.unknown_command`; undecodable `state_json` -> ephemeral
   `config.strings.failed`.
 - `@discord_http.Event`: the trait has `code(a: Self) -> str` and
@@ -464,7 +468,7 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   param types, duplicate names, at least one command method, and every command's return type
   being a named UI type `S` or `discord_http.Update<S>` (never a primitive, `discord_http.Update`
   itself, or another generic). The compiler enforces `S: discord_http.Ui` and `S: std.Json` at
-  the generated `discord_http.ui_view<S>` / `discord_http.ui_update<S>` calls. (The compiler does
+  the generated `discord_http.ui_view<S>(ctx, state)` / `discord_http.ui_update<S>(ctx, state, input)` calls. (The compiler does
   not validate op attribute keys, so the deriver does.)
 - Generated items (in `{T}` namespace): `{T}.manifest() -> str` (registration JSON),
   `{T}.is_background_command(interaction) -> bool`, `{T}.background_ephemeral(interaction) -> bool`,
@@ -479,8 +483,8 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   `layer {T}.App: http.App needs { {T}, discord_http.Session, discord_http.Store,
   discord_http.Rest, discord_http.Background, std.sys.Clock, std.Log, discord_http.Settings }`.
   The old single-state helpers (`view_of`, `validate`, `view_outcome`, `invoke_update`,
-  `decode_event`, `apply_update`) are gone; tests call `discord_http.ui_view(state)` and
-  `discord_http.ui_view(state).validate(view_key)` directly.
+  `decode_event`, `apply_update`) are gone; tests call `discord_http.ui_view(ctx, state)` and
+  `discord_http.ui_view(ctx, state).validate(view_key)` directly.
 - `background: true` on a command: `{T}.App`'s handler submits `BackgroundJob { interaction_json:
   raw body }` to `discord_http.Background` and immediately answers type 5 (`DEFERRED_CHANNEL_MESSAGE_
   WITH_SOURCE`, with `EPHEMERAL` only when the command has `ephemeral: true`); if the queue is
@@ -497,8 +501,10 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   Error edits include `"flags":64` when the deferred reply was ephemeral. `Update.OpenModal`,
   `.Reply` and `.Followup` from a background command are treated as failures (logged and edited
   with `config.strings.failed`).
-- Functions are pure: `Ui.view(state)` and `Ui.update(state, input)`; the current interaction is
-  read via `discord_http.context()` inside command methods (the generated App layer provides
+- Functions are pure: `Ui.view(ctx, state)` and `Ui.update(ctx, state, input)`; `ctx` is the
+  interaction's `Context` (`Context.from_interaction(interaction)`), passed by the generated
+  dispatch (and background/runtime helpers). The current interaction is still available via
+  `discord_http.context()` inside command methods (the generated App layer provides
   `discord_http.Session` around every call). `Ui` impl methods cannot call services or declare
   `fails` — Blood refuses `needs` on impl methods.
 
@@ -515,11 +521,11 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   path of the state type). On a component/modal interaction: parse the view key from
   `custom_id`, build the `EventInput` (`code` = the part after `:`), load the record, match
   `record.ui` to a UI type, decode `state_json` into that type, call
-  `discord_http.ui_update(state, input)`, apply the returned `Update<S>` (render, diff, respond).
+  `discord_http.ui_update(ctx, state, input)`, apply the returned `Update<S>` (render, diff, respond).
 
 ### Render loop, memo and diff
 
-1. `view(state)` builds a `discord_http.View`; `view.memo(key, { => subview })` skips `subview` when
+1. `view(ctx, state)` builds a `discord_http.View`; `view.memo(key, { => subview })` skips `subview` when
    the JSON-encoded key equals the cached key for that memo slot (key hash via
    `std.json.encode` + `std.hash.blake3`); cached components come from the view record.
 2. `view.validate()` checks all Discord limits; violations are never sent.
@@ -648,12 +654,13 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
 
 ## Example bot (`examples/counter`)
 
-- Four independent UI types, each a state struct with its own event enum and `impl discord_http.Ui`:
+- Four independent UI types, each a state struct with its own event enum and `impl discord_http.Ui`
+  (all `Ui` methods receive the interaction `Context` as `ctx`):
   - `CounterState` (`CounterEvent`): `/counter start:n` renders `Count: n (step 1)` with `+1`,
     `-1`, `Reset`, `Rename` buttons and a `Step` select (1/5/10); `Rename` opens a modal whose submit
     updates the title.
   - `PollState` (`PollEvent`): `/poll question` renders the question with `Yes`/`No` buttons and
-    vote counts.
+    vote counts, `Viewing as: <ctx.username>` and `Last voter: <ctx.user_id recorded on vote>`.
   - `WeatherState` (`WeatherEvent`): `/weather city` with autocomplete (`city`) shows the city
     and a `Details` toggle.
   - `SlowState` (`SlowEvent`): `/slow url` with `background: true` — deferred response, worker
@@ -670,14 +677,14 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
 
 - `discord_http.View.validate()` is the single implementation of Discord's limits, used by the
   runtime before every send and by tests.
-- Library helpers per UI type: `discord_http.ui_view(state)` and
-  `discord_http.ui_view(state).validate(view_key)`.
+- Library helpers per UI type: `discord_http.ui_view(ctx, state)` and
+  `discord_http.ui_view(ctx, state).validate(view_key)`.
 - `discord_http.testkit`: build signed interaction payloads (slash, component, modal submit,
   autocomplete, context menu) with a test key; dispatch through the real `App` layer via
   `http.call` / `TestReq` without a socket; helpers to read the JSON response and assert the
   reply type and components.
 - Tests can loop over states or use `pkg/verify` property tests: for every generated state,
-  `discord_http.ui_view(state).validate("").is_empty()`.
+  `discord_http.ui_view(ctx, state).validate("").is_empty()`.
 - Runtime guarantee: no invalid view is ever sent (validation failure -> ephemeral error + log).
 - Verification commands: `blood check`, `blood test`, `blood lint`, plus the wasm build.
 - Test suites cover multipart boundary/body bytes (`discord/multipart_tests.blood`), `Reply`

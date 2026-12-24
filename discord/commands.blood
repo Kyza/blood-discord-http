@@ -3,9 +3,9 @@
 /// `App` / `Background` layers.
 ///
 /// Every command returns a UI state type: a named type implementing `discord_http.Ui`
-/// (`fn view(state: Self) -> discord_http.View` and
-/// `fn update(state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>`) and
-/// deriving `std.Json`. A command returns `S` or `discord_http.Update<S>`. Each distinct UI type
+/// (`fn view(ctx: discord_http.Context, state: Self) -> discord_http.View` and
+/// `fn update(ctx: discord_http.Context, state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>`)
+/// and deriving `std.Json`. A command returns `S` or `discord_http.Update<S>`. Each distinct UI type
 /// gets a stable tag (its full type path, e.g. `my_bot.Counter`) stored in `ViewRecord.ui`; a
 /// component or modal interaction loads the record first and decodes its `state_json` into the UI
 /// type named by `record.ui`.
@@ -206,6 +206,7 @@ priv struct CommandDefs {
     priv preamble_def: std.meta.Def,
     priv update_def: std.meta.Def,
     priv config_def: std.meta.Def,
+    priv context_def: std.meta.Def,
     priv view_record_def: std.meta.Def,
     priv interaction_def: std.meta.Def,
     priv event_input_def: std.meta.Def,
@@ -237,6 +238,7 @@ priv struct CommandDefs {
     priv fn_initial_response: std.meta.Def,
     priv fn_apply_ui_update: std.meta.Def,
     priv fn_config: std.meta.Def,
+    priv fn_context_from_interaction: std.meta.Def,
     priv fn_ui_update: std.meta.Def,
     priv fn_decode_state: std.meta.Def,
     priv fn_component_event_input: std.meta.Def,
@@ -1383,6 +1385,7 @@ priv fn emit_component_ui_arm(
         read_arg(state_json),
     ])
     let update_call: std.meta.Expr = call_def(mut b, u.fn_ui_update, [named_ty(mut b, ui.def)], [
+        read_arg(local_expr(mut b, "ctx")),
         read_arg(local_expr(mut b, "state")),
         read_arg(local_expr(mut b, "input")),
     ])
@@ -1495,10 +1498,15 @@ priv fn emit_dispatch_component(
         variant_pat(mut b, u.opt_def, "Some", [pat_field(mut b, "value", "input")]),
         record_match,
     );
-    let body: std.meta.Expr = std.meta.push_expr(
+    let input_match: std.meta.Expr = std.meta.push_expr(
         mut b,
         std.meta.ExprNode.Match { scrutinee: input_call, arms: [input_none_arm, input_some_arm] },
     );
+    let ctx_call: std.meta.Expr = call_fn(mut b, u.fn_context_from_interaction, [
+        read_arg(local_expr(mut b, "interaction")),
+    ]);
+    let ctx_ty: std.meta.Ty = named_ty(mut b, u.context_def);
+    let body: std.meta.Expr = std.meta.let_expr(mut b, "ctx", ctx_ty, ctx_call, input_match);
     std.meta.Item.Fn {
         name: "${service}.dispatch_component",
         params: [
@@ -2019,6 +2027,7 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
     let preamble_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Preamble")?
     let update_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Update")?
     let config_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Config")?
+    let context_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Context")?
     let view_record_def: std.meta.Def = std.meta.declared_use(s, "discord_http.ViewRecord")?
     let interaction_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Interaction")?
     let event_input_def: std.meta.Def = std.meta.declared_use(s, "discord_http.EventInput")?
@@ -2050,6 +2059,7 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
     let fn_initial_response: std.meta.Def = std.meta.declared_use(s, "discord_http.initial_response")?
     let fn_apply_ui_update: std.meta.Def = std.meta.declared_use(s, "discord_http.apply_ui_update")?
     let fn_config: std.meta.Def = std.meta.declared_use(s, "discord_http.config")?
+    let fn_context_from_interaction: std.meta.Def = std.meta.declared_use(s, "discord_http.Context.from_interaction")?
     let fn_ui_update: std.meta.Def = std.meta.declared_use(s, "discord_http.ui_update")?
     let fn_decode_state: std.meta.Def = std.meta.declared_use(s, "discord_http.decode_state")?
     let fn_component_event_input: std.meta.Def = std.meta.declared_use(s, "discord_http.component_event_input")?
@@ -2101,6 +2111,7 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
         preamble_def,
         update_def,
         config_def,
+        context_def,
         view_record_def,
         interaction_def,
         event_input_def,
@@ -2132,6 +2143,7 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
         fn_initial_response,
         fn_apply_ui_update,
         fn_config,
+        fn_context_from_interaction,
         fn_ui_update,
         fn_decode_state,
         fn_component_event_input,
@@ -2416,6 +2428,8 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         EventInput,
         Update,
         Config,
+        Context,
+        Context.from_interaction,
         ViewRecord,
         Interaction,
         User,

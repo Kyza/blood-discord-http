@@ -169,6 +169,44 @@ test "poll votes update the yes and no counts" {
     }
 }
 
+test "poll view and update receive the clicker's Context" {
+    let cfg: discord_http.Config = config()
+    provide {
+        std.Log.Null,
+        std.tasks.Tasks = std.tasks.Tasks.Deterministic,
+        discord_http.Settings = discord_http.Settings.Fixed(cfg),
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Rest.Http,
+        discord_http.Background.Memory,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+        CounterLive,
+        CounterUi.App,
+    } {
+        let init: http.Response = post(discord_http.slash_body(
+            "1351",
+            "poll",
+            "[{\"type\":3,\"name\":\"question\",\"value\":\"Who voted?\"}]",
+        ))
+        let init_json: str = discord_http.response_json(init)
+        assert init_json.contains("Viewing as: tester")
+        assert init_json.contains("Last voter: ")
+
+        let click: str = "{\"id\":\"1352\",\"application_id\":\"222\",\"type\":3,\"token\":\"tok\",\"channel_id\":\"444\",\"user\":{\"id\":\"u2\",\"username\":\"clicker\"},\"data\":{\"custom_id\":\"1351:VoteYes\",\"component_type\":2,\"values\":[]},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
+        let res: http.Response = post(click)
+        let text: str = discord_http.response_json(res)
+        assert text.starts_with("{\"type\":7,")
+        assert text.contains("Yes: 1 | No: 0")
+        assert text.contains("Viewing as: clicker")
+        assert text.contains("Last voter: u2")
+        assert !text.contains("tester")
+        let record: discord_http.ViewRecord = discord_http.Store.load_record("1351", 0i64) ?? discord_http.ViewRecord {}
+        assert record.ui == "counter_bot.PollState"
+        assert record.state_json.contains("\"last_voter\":\"u2\"")
+    }
+}
+
 test "weather autocomplete filters cities case-insensitively and /weather shows the city" {
     let cfg: discord_http.Config = config()
     provide {
@@ -269,12 +307,13 @@ test "slow answers type 5 and the background handler edits the original with the
 }
 
 test "each independent UI type validates cleanly with ui_view" {
+    let ctx: discord_http.Context = discord_http.Context { interaction_id: "1001", user_id: "u1", username: "tester" }
     let views: Vec<discord_http.View> = [
-        discord_http.ui_view(CounterState { title: "Counter", count: 0i64, step: 1i64 }),
-        discord_http.ui_view(CounterState { title: "Hits", count: -42i64, step: 10i64 }),
-        discord_http.ui_view(PollState { question: "Tabs or spaces?", yes: 2i64, no: 3i64 }),
-        discord_http.ui_view(WeatherState { city: "Paris", details: true }),
-        discord_http.ui_view(SlowState { url: "https://example.com", fetched: true }),
+        discord_http.ui_view(ctx.clone(), CounterState { title: "Counter", count: 0i64, step: 1i64 }),
+        discord_http.ui_view(ctx.clone(), CounterState { title: "Hits", count: -42i64, step: 10i64 }),
+        discord_http.ui_view(ctx.clone(), PollState { question: "Tabs or spaces?", yes: 2i64, no: 3i64 }),
+        discord_http.ui_view(ctx.clone(), WeatherState { city: "Paris", details: true }),
+        discord_http.ui_view(ctx, SlowState { url: "https://example.com", fetched: true }),
     ]
     for view in views {
         assert view.validate("1001").len() == 0u64

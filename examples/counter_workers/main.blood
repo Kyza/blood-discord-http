@@ -36,7 +36,8 @@ pub enum CounterEvent {
 }
 
 impl discord_http.Ui for CounterState {
-    fn view(state: CounterState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: CounterState) -> discord_http.View {
+        let _ = ctx
         match state {
             .Counter { title, count } => discord_http.view()
                 .text("**${title}**")
@@ -53,7 +54,8 @@ impl discord_http.Ui for CounterState {
         }
     }
 
-    fn update(state: CounterState, input: discord_http.EventInput) -> discord_http.Update<CounterState> {
+    fn update(ctx: discord_http.Context, state: CounterState, input: discord_http.EventInput) -> discord_http.Update<CounterState> {
+        let _ = ctx
         match CounterEvent.decode(input.code, input) {
             .Some(event) => match (state.clone(), event) {
                 (.Counter { title, count }, .Increment) => discord_http.Update.Render {

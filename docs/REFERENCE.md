@@ -119,13 +119,14 @@ pub enum CounterEvent {
 }
 
 impl discord_http.Ui for Counter {
-    fn view(state: Counter) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: Counter) -> discord_http.View {
         discord_http.view()
-            .text("Count: ${state.count}")
+            .text("Count for ${ctx.username}: ${state.count}")
             .row([discord_http.button("+1", CounterEvent.Inc)])
     }
 
-    fn update(state: Counter, input: discord_http.EventInput) -> discord_http.Update<Counter> {
+    fn update(ctx: discord_http.Context, state: Counter, input: discord_http.EventInput) -> discord_http.Update<Counter> {
+        let _ = ctx
         match CounterEvent.decode(input.code, input) {
             .Some(.Inc) => discord_http.Update.Render { state: Counter { count: state.count + 1i64 } },
             .None => discord_http.Update.Render { state: state.clone() },
@@ -263,9 +264,11 @@ UI type is:
    `bool` and `Vec<str>` fields from the `EventInput`; an unknown code reaches a variant holding a
    single `discord_http.RawEvent` field, or `None`).
 3. **`impl discord_http.Ui for S`** with:
-   - `fn view(state: S) -> discord_http.View` — renders a Components V2 view;
-   - `fn update(state: S, input: discord_http.EventInput) -> discord_http.Update<S>` — decodes the
+   - `fn view(ctx: discord_http.Context, state: S) -> discord_http.View` — renders a Components V2 view;
+   - `fn update(ctx: discord_http.Context, state: S, input: discord_http.EventInput) -> discord_http.Update<S>` — decodes the
      event (typically `MyEvent.decode(input.code, input)`) and returns the next effect.
+
+`ctx` is the interaction's `discord_http.Context`: on a command it is the invoking user's context, on a component or modal interaction it is the clicking/submitting user's context, and in a background command it is the queued interaction's context. `input` is the `discord_http.EventInput` (`custom_id`, `code`, `component_type`, `values`, `resolved_json`, modal `fields`).
 
 Command methods return either a UI type `S` (the initial state) or `discord_http.Update<S>`. The
 service may declare any number of UI types across its commands: two commands may return the same
@@ -274,17 +277,18 @@ UI type, and each command's UI type gets a stable tag (the type's full path, e.g
 
 ```blood
 pub trait Ui {
-    fn view(state: Self) -> discord_http.View
-    fn update(state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>
+    fn view(ctx: discord_http.Context, state: Self) -> discord_http.View
+    fn update(ctx: discord_http.Context, state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>
 }
 
-pub fn ui_view<S: Ui>(state: S) -> discord_http.View
-pub fn ui_update<S: Ui>(state: S, input: discord_http.EventInput) -> discord_http.Update<S>
+pub fn ui_view<S: Ui>(ctx: discord_http.Context, state: S) -> discord_http.View
+pub fn ui_update<S: Ui>(ctx: discord_http.Context, state: S, input: discord_http.EventInput) -> discord_http.Update<S>
 ```
 
 `Ui` implementations are pure: impl methods cannot declare `needs`, so they cannot call services
-(no `discord_http.context()`, no `discord_http.config()`). Read the interaction in the command
-method before building the state, or put capability-bearing work there.
+(no `discord_http.context()`, no `discord_http.config()`). The interaction data is passed in as
+`ctx`; read the interaction in the command method before building the state if the initial state
+depends on it, or put capability-bearing work in the command method.
 
 ### View identity and `custom_id`
 
@@ -293,13 +297,14 @@ method before building the state, or put capability-bearing work there.
   violation `CustomIdTooLong`). Field-named modal inputs use the field name as the event code,
   e.g. `"{view_key}:title"`.
 - On a command interaction the command runs, its UI type's tag is stored in `ViewRecord.ui`
-  alongside `state_json`, the view is rendered with `discord_http.ui_view(state)`, validated and
+  alongside `state_json`, the view is rendered with `discord_http.ui_view(ctx, state)` (where
+  `ctx = discord_http.Context.from_interaction(interaction)`), validated and
   answered type 4 (or the `Update` effect).
 - On a component or modal interaction, the runtime builds the `EventInput` (`custom_id`, `code`,
   `component_type`, `values`, `resolved_json`, modal `fields`), loads the stored `ViewRecord` for
   the view key (the part of `custom_id` before its first `:`), matches `record.ui` to a UI type,
   decodes `record.state_json` into that concrete type, calls
-  `discord_http.ui_update(state, input)` and applies the returned `discord_http.Update<S>`.
+  `discord_http.ui_update(ctx, state, input)` and applies the returned `discord_http.Update<S>`.
 - A missing or expired record answers ephemeral `config.strings.expired`. A record whose `ui` tag
   matches no UI type of the service answers ephemeral `config.strings.unknown_command`; a record
   whose `state_json` does not decode into its UI type answers ephemeral `config.strings.failed`.
@@ -346,7 +351,8 @@ Expensive I/O belongs in commands or `update`, not in `view`.
 
 The generated `App` layer enters a `discord_http.Context` into `discord_http.Session` around each
 dispatch and leaves it afterwards. Handlers read the current interaction with
-`discord_http.context()` (needs `discord_http.Session`). `Session.Jobs` keys contexts by
+`discord_http.context()` (needs `discord_http.Session`); `Ui.view` / `Ui.update` receive the same
+context as their `ctx` first argument. `Session.Jobs` keys contexts by
 `std.tasks.job_id()`, so concurrent `PoolTasks` workers each see their own interaction.
 `Session.Live(ctx)` holds one fixed context instead.
 
@@ -365,9 +371,10 @@ Every operation must carry exactly one Discord marker attribute.
 | `@discord_http.option.Option(description: "...", min: N, max: N, min_length: N, max_length: N, autocomplete: "city")` | command parameter | Parameter metadata; see below. |
 
 There are no `@discord_http.render` / `@discord_http.update` methods: each UI state type implements
-the `discord_http.Ui` trait (`view` and `update`) instead. Command methods and autocomplete methods
+the `discord_http.Ui` trait (`view(ctx, state)` and `update(ctx, state, input)`) instead. Command methods and autocomplete methods
 may declare `fails`; failures are caught and answered with ephemeral `config.strings.failed` and
 logged. `Ui.view` / `Ui.update` are pure trait impls, so they cannot declare `needs` or `fails`;
+they receive the interaction as `ctx` instead of calling `discord_http.context()`.
 `Event.decode` answers `None` for an unknown event code unless the event enum has a single-field
 `discord_http.RawEvent` variant, which captures the raw payload instead.
 
@@ -464,8 +471,10 @@ level.
 - `{T}.background_ephemeral(interaction) -> bool`.
 - `{T}.dispatch_autocomplete(interaction: discord_http.Interaction) -> discord_http.AutocompleteResult`.
 - `{T}.dispatch_component(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`
-  — builds the `EventInput`, loads the record, matches `record.ui` to a UI type, decodes the state,
-  calls `discord_http.ui_update` and applies the returned `Update` with `discord_http.apply_ui_update`.
+  — builds the `EventInput` and `ctx = discord_http.Context.from_interaction(interaction)`, loads
+  the record, matches `record.ui` to a UI type, decodes the state, calls
+  `discord_http.ui_update(ctx, state, input)` and applies the returned `Update` with
+  `discord_http.apply_ui_update`.
 - `{T}.dispatch_command(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`.
 - `{T}.dispatch_background(interaction: discord_http.Interaction, config: discord_http.Config) -> ()`.
 - `{T}.route(interaction: discord_http.Interaction, config: discord_http.Config) -> http.Response`.
@@ -483,7 +492,7 @@ level.
 
 Both layers are parameterless and read the config from `discord_http.Settings`, so provide one
 (`discord_http.Settings = discord_http.Settings.Fixed(config)`, `.Env`, `.File(path)`, `.Toml(text)`
-or `.Json(text)`). Tests call `discord_http.ui_view(state)` / `discord_http.ui_view(state).validate(view_key)`
+or `.Json(text)`). Tests call `discord_http.ui_view(ctx, state)` / `discord_http.ui_view(ctx, state).validate(view_key)`
 directly instead of the old `{T}.view_of` / `{T}.validate` helpers.
 
 ### Autocomplete
@@ -1155,7 +1164,7 @@ event variant field of the same name, so a submit fills `RenameSubmit { title }`
 
 `discord_http.View.validate(view, view_key)` and `discord_http.Modal.validate(modal, view_key)` are the
 single implementation of Discord's limits, used by the runtime before every send and by
-`discord_http.ui_view(state).validate(view_key)` in tests. Violations are never sent: the runtime
+`discord_http.ui_view(ctx, state).validate(view_key)` in tests. Violations are never sent: the runtime
 logs them and answers ephemeral `config.strings.invalid_view`.
 
 Constants in `discord/limits.blood`:
@@ -1183,7 +1192,7 @@ Constants in `discord/limits.blood`:
 `OverflowMenuTooWide`, `CollapsibleTooManyItems`, `RawInvalid`; `Violation.describe()`
 renders a human-readable message.
 
-Note that `discord_http.ui_view(state).validate("")` passes an empty view key, so it checks
+Note that `discord_http.ui_view(ctx, state).validate("")` passes an empty view key, so it checks
 everything except the `custom_id` length as rendered with a real interaction id; the runtime
 validates again with the actual view key before sending.
 
@@ -1283,8 +1292,10 @@ Test notes:
   `CounterUi.Background`), and inspect `http.ClientStubCtrl.requests()` (method, URL,
   `.Json { data }` body). The edit URL is
   `https://discord.com/api/v10/webhooks/{application_id}/{token}/messages/@original`.
-- `discord_http.ui_view(state).validate("")` checks a state's rendered view against the limits
-  without sending anything; `discord_http.Settings = discord_http.Settings.Fixed(config)` supplies
+- `discord_http.ui_view(ctx, state).validate("")` checks a state's rendered view against the limits
+  without sending anything (build `ctx` with `discord_http.Context {}` or
+  `discord_http.Context.from_interaction(interaction)`); `discord_http.Settings =
+  discord_http.Settings.Fixed(config)` supplies
   the config to the parameterless `{T}.App` / `{T}.Background` layers.
 - `discord_http.component_event_input(interaction)` / `discord_http.modal_event_input(interaction)`
   build the `EventInput` and `discord_http.load_input_record(input)` loads the record for its view
@@ -1310,12 +1321,12 @@ Commands and their UI types:
 | Command | UI type | Behavior |
 |---|---|---|
 | `/counter start:n` | `CounterState` | Renders `**Counter**`, `Count: n (step 1)`, `+1`, `-1`, `Reset`, `Rename` buttons and a `Step` select (1/5/10). `+1`/`-1` add/subtract the step; `Rename` opens a modal that sets the title. |
-| `/poll question` | `PollState` | Renders `**question**`, `Yes: N \| No: M` and `Yes` / `No` buttons; each vote increments its count. |
+| `/poll question` | `PollState` | Renders `**question**`, `Yes: N \| No: M`, `Viewing as: <ctx.username>` and `Last voter: <state.last_voter>`, plus `Yes` / `No` buttons; each vote increments its count and records `ctx.user_id` in `last_voter`. |
 | `/weather city` | `WeatherState` | `@discord_http.option.Option(description: "City", autocomplete: "city")`; `@discord_http.autocomplete fn city(query)` filters a small city list case-insensitively (`ascii_lower_str` + substring). Shows `City: <city>` and a `Details` button that toggles extra text. |
 | `/slow url` | `SlowState` | `@discord_http.command(..., background: true)`; answers type 5, sleeps 1000 ms with `std.tasks.sleep` in the background worker, and edits the original message to show `URL: <url>` and `Status: not fetched`; a `Toggle` button flips the status. Declares `fails { std.tasks.Cancelled }`. |
 
 Each UI type has its own state struct, its own event enum deriving `discord_http.Event`, and its own
-`impl discord_http.Ui`. Commands return those UI types (`-> CounterState`, `-> PollState`,
+`impl discord_http.Ui` whose `view`/`update` take the interaction `Context` as `ctx`. Commands return those UI types (`-> CounterState`, `-> PollState`,
 `-> WeatherState`, `-> SlowState`), and each view record's `ui` field names the type that owns the
 message (`counter_bot.CounterState`, `counter_bot.PollState`,
 `counter_bot.WeatherState`, `counter_bot.SlowState`).
@@ -1423,7 +1434,7 @@ and `tls.io` packages, plus the library's `toml` dependency.
 | `discord/verify.blood` | `PublicKey`, Ed25519 verification of `timestamp ++ body`, PING check |
 | `discord/models.blood` | `Interaction`, data structs, users/channels/roles/attachments, interactions type codes |
 | `discord/context.blood` | `Context`, `Session` service, `Session.Live`, `Session.Jobs`, `discord_http.context()` |
-| `discord/ui.blood` | `Ui` trait and the `ui_view` / `ui_update` generic helpers |
+| `discord/ui.blood` | `Ui` trait (`view(ctx, state)`, `update(ctx, state, input)`) and the `ui_view` / `ui_update` generic helpers |
 | `discord/event.blood` | `Event` trait (`code`, `decode`) and `@derive(discord_http.Event)` deriver (including event field decoding) |
 | `discord/view.blood` | Components V2 builder, `View`, serialization, validation |
 | `discord/modal.blood` | `Modal` builder and modal-capable inputs |

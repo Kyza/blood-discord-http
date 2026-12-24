@@ -7,24 +7,27 @@ namespace discord_http
 /// `std.Json` (the runtime persists it in the view record) and each distinct UI type gets a
 /// stable tag (its full type path) stored in `ViewRecord.ui`.
 ///
+/// `ctx` is the interaction's `discord_http.Context`: the invoking user (`user_id`, `username`),
+/// `interaction_id`, `guild_id`, `channel_id`, `message_id`, `locale` and the raw interaction.
 /// `input` is the `discord_http.EventInput` of the interaction: `input.code` is the event code
 /// (the part of `custom_id` after its first `:`), the payload fields carry select `values`,
 /// `resolved_json` and modal `fields`. Decode a typed event with
 /// `MyEvent.decode(input.code, input)`.
 ///
 /// Implementations are pure: Blood refuses `needs` (and so `fails`) on impl methods, so a `Ui`
-/// implementation cannot call services like `discord_http.context()` or `discord_http.config()`.
+/// implementation cannot call services like `discord_http.context()` or `discord_http.config()`;
+/// the interaction context is passed in as `ctx` instead.
 pub trait Ui {
-    fn view(state: Self) -> discord_http.View
-    fn update(state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>
+    fn view(ctx: discord_http.Context, state: Self) -> discord_http.View
+    fn update(ctx: discord_http.Context, state: Self, input: discord_http.EventInput) -> discord_http.Update<Self>
 }
 
-/// Renders `state` through its `Ui` implementation.
-pub fn ui_view<S: Ui>(state: S) -> discord_http.View {
-    Ui.view(state)
+/// Renders `state` through its `Ui` implementation with the interaction `ctx`.
+pub fn ui_view<S: Ui>(ctx: discord_http.Context, state: S) -> discord_http.View {
+    Ui.view(ctx, state)
 }
 
-/// Applies `input` to `state` through its `Ui` implementation.
-pub fn ui_update<S: Ui>(state: S, input: discord_http.EventInput) -> discord_http.Update<S> {
-    Ui.update(state, input)
+/// Applies `input` to `state` through its `Ui` implementation with the interaction `ctx`.
+pub fn ui_update<S: Ui>(ctx: discord_http.Context, state: S, input: discord_http.EventInput) -> discord_http.Update<S> {
+    Ui.update(ctx, state, input)
 }

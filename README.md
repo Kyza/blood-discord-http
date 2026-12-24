@@ -10,10 +10,11 @@ autocomplete request as an HTTPS `POST` to one Interactions Endpoint URL. The li
 Ed25519 signature, decodes the interaction and answers with a Components V2 message.
 
 A bot is a set of **UI types**, one per kind of message. Each UI type is a state value with a
-`discord_http.Ui` implementation: `view(state)` builds the message and `update(state, input)`
-returns the next effect. Commands return a UI type, and every stored view records which UI type
-its state belongs to, so each button click or modal submit is routed back to the UI that created
-it.
+`discord_http.Ui` implementation: `view(ctx, state)` builds the message and
+`update(ctx, state, input)` returns the next effect, where `ctx` is the interaction's
+`discord_http.Context` (user, interaction id, guild, channel, message, locale). Commands return
+a UI type, and every stored view records which UI type its state belongs to, so each button
+click or modal submit is routed back to the UI that created it.
 
 **Package:** `discord_http` · **Namespace:** `discord_http` (`discord_http.View`, `discord_http.Commands`, ...) · **Design:** [DESIGN.md](DESIGN.md)
 
@@ -21,14 +22,14 @@ it.
 
 - **No gateway.** HTTP interactions only: one HTTPS endpoint, no gateway connection or intents.
 - **One UI per message.** Every UI type is its own state type implementing `discord_http.Ui`; commands return UI types and the library generates the tag/union dispatch (`ViewRecord.ui`).
-- **Reactive UI loop with typed events.** `view(state)` renders; `update(state, discord_http.EventInput)` returns `Update<S>` after `MyEvent.decode(input.code, input)`.
+- **Reactive UI loop with typed events.** `view(ctx, state)` renders; `update(ctx, state, discord_http.EventInput)` returns `Update<S>` after `MyEvent.decode(input.code, input)`. `ctx` is the interaction's `Context`, built from the interaction itself (so a click sees the clicker, not the command invoker).
 - **Derive the whole bot.** `@derive(discord_http.Commands)` generates the manifest, typed option decoding, per-UI dispatch and the `App`/`Background` layers; `@derive(discord_http.Event)` generates `code` and `decode`.
 - **Config from env or a file.** `Config.from_env`, `Config.from_toml` (default), `Config.from_json` and `Config.from_file`, plus the ambient `discord_http.Settings` service (`Settings.Fixed`/`.Env`/`.Toml`/`.Json`/`.File`) read through `discord_http.config()`.
 - **Components V2, built in.** A fluent builder covers every message and modal component type.
 - **Limits checked before sending.** 40 components, 4000 characters of text and the rest of Discord's limits are validated before every send.
 - **Diff before edit.** An unchanged render answers type 6 `DEFERRED_UPDATE_MESSAGE` (a no-op acknowledgement) instead of editing the message.
 - **Memoized subtrees via `View.memo`.** `view.memo(key, build)` marks reusable subtrees; the runtime owns the memo cache (see [the reference](docs/REFERENCE.md#viewmemo)).
-- **Ambient `discord_http.context()`.** Read the current interaction anywhere in a handler, with a separate context per job.
+- **Ambient `discord_http.context()`.** Read the current interaction anywhere in a command method, with a separate context per job; `Ui.view` / `Ui.update` receive the same `Context` as `ctx`.
 - **Per-view `Store` with TTL.** State is stored per view key with a one-hour default TTL, in memory or Workers KV.
 - **Native and Workers adapters.** Serve with `pkg/http` (`discord_http.serve`) or deploy to Cloudflare Workers.
 - **Background commands.** Long-running commands defer with type 5 and finish on worker threads.
@@ -109,13 +110,14 @@ pub enum CounterEvent {
 }
 
 impl discord_http.Ui for Counter {
-    fn view(state: Counter) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: Counter) -> discord_http.View {
         discord_http.view()
-            .text("Count: ${state.count}")
+            .text("Count for ${ctx.username}: ${state.count}")
             .row([discord_http.button("+1", CounterEvent.Inc)])
     }
 
-    fn update(state: Counter, input: discord_http.EventInput) -> discord_http.Update<Counter> {
+    fn update(ctx: discord_http.Context, state: Counter, input: discord_http.EventInput) -> discord_http.Update<Counter> {
+        let _ = ctx
         match CounterEvent.decode(input.code, input) {
             .Some(.Inc) => discord_http.Update.Render { state: Counter { count: state.count + 1i64 } },
             .None => discord_http.Update.Render { state: state.clone() },

@@ -10,11 +10,13 @@ pub struct ManifestState {
 }
 
 impl discord_http.Ui for ManifestState {
-    fn view(state: ManifestState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: ManifestState) -> discord_http.View {
+        let _ = ctx
         discord_http.view().text(state.value)
     }
 
-    fn update(state: ManifestState, input: discord_http.EventInput) -> discord_http.Update<ManifestState> {
+    fn update(ctx: discord_http.Context, state: ManifestState, input: discord_http.EventInput) -> discord_http.Update<ManifestState> {
+        let _ = ctx
         let _ = input
         discord_http.Update.Render { state: state.clone() }
     }
@@ -191,13 +193,15 @@ pub enum NoticeEvent {
 }
 
 impl discord_http.Ui for NoticeState {
-    fn view(state: NoticeState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: NoticeState) -> discord_http.View {
+        let _ = ctx
         discord_http.view()
             .text("notice=${state.message} clicks=${state.clicks}")
             .row([discord_http.button("Echo", NoticeEvent.Echo)])
     }
 
-    fn update(state: NoticeState, input: discord_http.EventInput) -> discord_http.Update<NoticeState> {
+    fn update(ctx: discord_http.Context, state: NoticeState, input: discord_http.EventInput) -> discord_http.Update<NoticeState> {
+        let _ = ctx
         match NoticeEvent.decode(input.code, input) {
             .Some(.Echo) => discord_http.Update.Render {
                 state: NoticeState { message: state.message.clone(), clicks: state.clicks + 1i64 },
@@ -220,7 +224,8 @@ priv fn demo_modal() -> discord_http.Modal {
 }
 
 impl discord_http.Ui for DemoState {
-    fn view(state: DemoState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: DemoState) -> discord_http.View {
+        let _ = ctx
         if state.bad {
             let v: discord_http.View = discord_http.view()
             for i in 0..41 {
@@ -246,7 +251,8 @@ impl discord_http.Ui for DemoState {
             .row([discord_http.string_select("Choose", [discord_http.option("X", "x"), discord_http.option("Y", "y")], DemoEvent.Choose { choice: "" })])
     }
 
-    fn update(state: DemoState, input: discord_http.EventInput) -> discord_http.Update<DemoState> {
+    fn update(ctx: discord_http.Context, state: DemoState, input: discord_http.EventInput) -> discord_http.Update<DemoState> {
+        let _ = ctx
         match DemoEvent.decode(input.code, input) {
             .Some(event) => match event {
                 .Inc => discord_http.Update.Render {
@@ -409,6 +415,133 @@ pub layer DemoUi.Live: DemoUi needs { discord_http.Session } {
     }
 }
 
+// ── Ui Context fixture ──────────────────────────────────────────────────────────────────────
+
+/// Events used to observe the Context passed to a Ui implementation.
+@derive(discord_http.Event, std.Json, std.Eq, std.Show)
+pub enum CtxEvent {
+    Ping,
+    Edit,
+    Save { name: str },
+    Say,
+    Follow,
+    Done,
+}
+
+/// UI state that records the Context seen by `update`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct CtxState {
+    pub seen: str = "",
+}
+
+/// Flattens the Context fields asserted by the Ui context tests.
+priv fn ctx_summary(ctx: discord_http.Context) -> str {
+    let guild: str = match ctx.guild_id {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    let channel: str = match ctx.channel_id {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    let message: str = match ctx.message_id {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    let locale: str = match ctx.locale {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    "uid=${ctx.user_id} user=${ctx.username} iid=${ctx.interaction_id} guild=${guild} channel=${channel} msg=${message} locale=${locale}"
+}
+
+/// The modal opened by the context fixture's Edit button.
+priv fn context_modal() -> discord_http.Modal {
+    discord_http.modal("Edit context", CtxEvent.Save { name: "" })
+        .label("Name", discord_http.text_input_field("name", "Name"))
+}
+
+impl discord_http.Ui for CtxState {
+    fn view(ctx: discord_http.Context, state: CtxState) -> discord_http.View {
+        discord_http.view()
+            .text("view ${ctx_summary(ctx)}")
+            .text("seen ${state.seen}")
+            .row([
+                discord_http.button("Ping", CtxEvent.Ping),
+                discord_http.button("Edit", CtxEvent.Edit),
+                discord_http.button("Say", CtxEvent.Say),
+                discord_http.button("Follow", CtxEvent.Follow),
+                discord_http.button("Done", CtxEvent.Done),
+            ])
+    }
+
+    fn update(ctx: discord_http.Context, state: CtxState, input: discord_http.EventInput) -> discord_http.Update<CtxState> {
+        let _ = state
+        match CtxEvent.decode(input.code, input) {
+            .Some(event) => match event {
+                .Ping => discord_http.Update.Render { state: CtxState { seen: ctx_summary(ctx) } },
+                .Edit => discord_http.Update.OpenModal {
+                    state: CtxState { seen: ctx_summary(ctx) },
+                    modal: context_modal(),
+                },
+                .Save { name } => discord_http.Update.Render {
+                    state: CtxState { seen: "save=${name} ${ctx_summary(ctx)}" },
+                },
+                .Say => discord_http.Update.Reply {
+                    state: CtxState { seen: ctx_summary(ctx) },
+                    reply: discord_http.Reply.ephemeral("say"),
+                },
+                .Follow => discord_http.Update.Followup {
+                    state: CtxState { seen: ctx_summary(ctx) },
+                    reply: discord_http.Reply.text("follow"),
+                },
+                .Done => discord_http.Update.Deactivate { state: CtxState { seen: ctx_summary(ctx) } },
+            },
+            .None => discord_http.Update.Render { state: CtxState { seen: ctx_summary(ctx) } },
+        }
+    }
+}
+
+@derive(discord_http.Commands)
+pub service CtxUi {
+    @discord_http.command(description: "Show the interaction context")
+    fn ctx() -> CtxState
+
+    @discord_http.command(description: "Open a modal from the context")
+    fn ctx_modal() -> discord_http.Update<CtxState>
+
+    @discord_http.command(description: "Render from a command update")
+    fn ctx_update() -> discord_http.Update<CtxState>
+
+    @discord_http.user_command
+    fn ctx_user(target: discord_http.User) -> CtxState
+
+    @discord_http.message_command
+    fn ctx_message(target: discord_http.Message) -> CtxState
+}
+
+pub layer CtxUi.Live: CtxUi needs { discord_http.Session } {
+    fn ctx() -> CtxState { CtxState {} }
+
+    fn ctx_modal() -> discord_http.Update<CtxState> {
+        let ctx: discord_http.Context = discord_http.context()
+        discord_http.Update.OpenModal { state: CtxState { seen: ctx_summary(ctx) }, modal: context_modal() }
+    }
+
+    fn ctx_update() -> discord_http.Update<CtxState> {
+        let ctx: discord_http.Context = discord_http.context()
+        discord_http.Update.Render { state: CtxState { seen: "cmd ${ctx_summary(ctx)}" } }
+    }
+
+    fn ctx_user(target: discord_http.User) -> CtxState {
+        CtxState { seen: "target=${target.id}" }
+    }
+
+    fn ctx_message(target: discord_http.Message) -> CtxState {
+        CtxState { seen: "target=${target.id}" }
+    }
+}
+
 // ── Test helpers ──────────────────────────────────────────────────────────────────────────
 
 priv const DEMO_SEED: [u8; 32] = [7u8; 32]
@@ -471,6 +604,49 @@ priv fn demo_post(body: str) -> http.Response needs { http.App } {
     http.call(.Post, "/", demo_headers(body), body)
 }
 
+/// A slash command interaction with explicit user, guild, channel and locale.
+priv fn fixture_slash_as(
+    id: str,
+    name: str,
+    options_json: str,
+    user_id: str,
+    username: str,
+    guild_id: str,
+    channel_id: str,
+    locale: str,
+) -> str {
+    "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"guild_id\":\"${guild_id}\",\"channel_id\":\"${channel_id}\",\"locale\":\"${locale}\",\"user\":{\"id\":\"${user_id}\",\"username\":\"${username}\"},\"data\":{\"id\":\"900\",\"name\":\"${name}\",\"type\":1,\"options\":${options_json}}}"
+}
+
+/// A component interaction with explicit clicker, guild, channel, message and locale.
+priv fn fixture_component_as(
+    id: str,
+    custom_id: str,
+    user_id: str,
+    username: str,
+    guild_id: str,
+    channel_id: str,
+    message_id: str,
+    locale: str,
+) -> str {
+    "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":3,\"token\":\"tok\",\"guild_id\":\"${guild_id}\",\"channel_id\":\"${channel_id}\",\"locale\":\"${locale}\",\"user\":{\"id\":\"${user_id}\",\"username\":\"${username}\"},\"data\":{\"custom_id\":\"${custom_id}\",\"component_type\":2,\"values\":[]},\"message\":{\"id\":\"${message_id}\",\"channel_id\":\"${channel_id}\",\"flags\":32768,\"components\":[]}}"
+}
+
+/// A modal submit interaction with explicit submitter, guild, channel, message and locale.
+priv fn modal_body_as(
+    id: str,
+    custom_id: str,
+    components_json: str,
+    user_id: str,
+    username: str,
+    guild_id: str,
+    channel_id: str,
+    message_id: str,
+    locale: str,
+) -> str {
+    "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":5,\"token\":\"tok\",\"guild_id\":\"${guild_id}\",\"channel_id\":\"${channel_id}\",\"locale\":\"${locale}\",\"user\":{\"id\":\"${user_id}\",\"username\":\"${username}\"},\"data\":{\"custom_id\":\"${custom_id}\",\"components\":${components_json}},\"message\":{\"id\":\"${message_id}\",\"channel_id\":\"${channel_id}\",\"flags\":32768,\"components\":[]}}"
+}
+
 // ── Manifest tests ────────────────────────────────────────────────────────────────────────
 
 test "Commands manifest emits exact JSON for typed options, choices, groups and context menus" {
@@ -485,13 +661,13 @@ test "Commands manifest emits integration_types and contexts arrays when present
 
 test "ui_view and View.validate report the view's violations" {
     let ok: ManifestState = ManifestState { value: "hi" }
-    let view: discord_http.View = discord_http.ui_view(ok)
+    let view: discord_http.View = discord_http.ui_view(discord_http.Context { username: "tester" }, ok)
     assert view.validate("").len() == 0u64
     assert view.components.len() == 1u64
 }
 
 test "DemoState's ui_view reports TooManyComponents for an oversized view" {
-    let violations: Vec<discord_http.Violation> = discord_http.ui_view(DemoState { bad: true }).validate("")
+    let violations: Vec<discord_http.Violation> = discord_http.ui_view(discord_http.Context {}, DemoState { bad: true }).validate("")
     assert violations.len() == 1u64
     match violations[0] {
         .TooManyComponents { got, max } => {
@@ -1422,5 +1598,241 @@ test "a missing or malformed required option answers ephemeral failed" {
         assert response_text(missing) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
         let malformed: http.Response = demo_post(fixture_slash("433", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":\"abc\"}]"))
         assert response_text(malformed) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+    }
+}
+
+// ── Runtime: Ui Context ───────────────────────────────────────────────────────────────────
+
+test "Ui.view receives the command's Context with user, interaction, guild, channel and locale" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        CtxUi.App,
+        CtxUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let res: http.Response =
+            demo_post(fixture_slash_as("901", "ctx", "[]", "u1", "tester", "g1", "444", "fr-FR"))
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":4,")
+        assert text.contains("view uid=u1 user=tester iid=901 guild=g1 channel=444 msg= locale=fr-FR")
+        assert text.contains("seen ")
+
+        // Optional fields absent from the payload read as empty in Context.
+        let plain: http.Response = demo_post(fixture_slash("902", "ctx", "[]"))
+        assert response_text(plain)
+            .contains("view uid=u1 user=tester iid=902 guild= channel=444 msg= locale=")
+    }
+}
+
+test "Ui.update receives the clicker's Context, not the command invoker's" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        CtxUi.App,
+        CtxUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response =
+            demo_post(fixture_slash_as("911", "ctx", "[]", "u1", "tester", "g1", "444", "fr-FR"))
+        assert response_text(init).contains("uid=u1 user=tester")
+
+        let click: str = fixture_component_as("912", "911:Ping", "u2", "clicker", "g2", "445", "m2", "de-DE")
+        let res: http.Response = demo_post(click)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":7,")
+        assert text.contains("view uid=u2 user=clicker iid=912 guild=g2 channel=445 msg=m2 locale=de-DE")
+        assert text.contains("seen uid=u2 user=clicker iid=912 guild=g2 channel=445 msg=m2 locale=de-DE")
+        assert !text.contains("tester")
+        assert !text.contains("u1")
+        let rec: ViewRecord = discord_http.Store.load_record("911", 0i64) ?? ViewRecord {}
+        assert rec.ui == "discord_http.CtxState"
+        assert rec.state_json == "{\"seen\":\"uid=u2 user=clicker iid=912 guild=g2 channel=445 msg=m2 locale=de-DE\"}"
+    }
+}
+
+test "modal submit's Ui.update receives the Context with message_id" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        CtxUi.App,
+        CtxUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response =
+            demo_post(fixture_slash_as("921", "ctx", "[]", "u1", "tester", "g1", "444", "fr-FR"))
+        assert response_text(init).contains("uid=u1 user=tester")
+
+        let edit: str = fixture_component_as("922", "921:Edit", "u2", "clicker", "g2", "445", "m2", "de-DE")
+        assert response_text(demo_post(edit)).starts_with("{\"type\":9,")
+        let opened: ViewRecord = discord_http.Store.load_record("921", 0i64) ?? ViewRecord {}
+        assert opened.state_json == "{\"seen\":\"uid=u2 user=clicker iid=922 guild=g2 channel=445 msg=m2 locale=de-DE\"}"
+
+        let fields: str =
+            "[{\"type\":18,\"component\":{\"type\":4,\"custom_id\":\"921:name\",\"value\":\"Bob\"}}]"
+        let submit: str = modal_body_as("923", "921:Save", fields, "u3", "modaluser", "g3", "446", "555", "es-ES")
+        let res: http.Response = demo_post(submit)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":7,")
+        assert text.contains("view uid=u3 user=modaluser iid=923 guild=g3 channel=446 msg=555 locale=es-ES")
+        assert text.contains("seen save=Bob uid=u3 user=modaluser iid=923 guild=g3 channel=446 msg=555 locale=es-ES")
+    }
+}
+
+test "Update.Reply, Followup and OpenModal receive the clicker's Context" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        CtxUi.App,
+        CtxUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{\"id\":\"1\"}")
+
+        let _ = demo_post(fixture_slash_as("931", "ctx", "[]", "u1", "tester", "g1", "444", "fr-FR"))
+        let say: http.Response =
+            demo_post(fixture_component_as("932", "931:Say", "u4", "actor", "g4", "447", "m4", "ja-JP"))
+        assert response_text(say) == "{\"type\":4,\"data\":{\"content\":\"say\",\"flags\":64}}"
+        let say_rec: ViewRecord = discord_http.Store.load_record("931", 0i64) ?? ViewRecord {}
+        assert say_rec.state_json == "{\"seen\":\"uid=u4 user=actor iid=932 guild=g4 channel=447 msg=m4 locale=ja-JP\"}"
+
+        let _ = demo_post(fixture_slash_as("941", "ctx", "[]", "u1", "tester", "g1", "444", "fr-FR"))
+        let follow: http.Response =
+            demo_post(fixture_component_as("942", "941:Follow", "u4", "actor", "g4", "447", "m4", "ja-JP"))
+        assert response_text(follow) == "{\"type\":6}"
+        let follow_rec: ViewRecord = discord_http.Store.load_record("941", 0i64) ?? ViewRecord {}
+        assert follow_rec.state_json == "{\"seen\":\"uid=u4 user=actor iid=942 guild=g4 channel=447 msg=m4 locale=ja-JP\"}"
+
+        let _ = demo_post(fixture_slash_as("951", "ctx", "[]", "u1", "tester", "g1", "444", "fr-FR"))
+        let edit: http.Response =
+            demo_post(fixture_component_as("952", "951:Edit", "u4", "actor", "g4", "447", "m4", "ja-JP"))
+        assert response_text(edit).starts_with("{\"type\":9,")
+        let edit_rec: ViewRecord = discord_http.Store.load_record("951", 0i64) ?? ViewRecord {}
+        assert edit_rec.state_json == "{\"seen\":\"uid=u4 user=actor iid=952 guild=g4 channel=447 msg=m4 locale=ja-JP\"}"
+    }
+}
+
+test "Update.Deactivate receives the clicker's Context and renders with it" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        CtxUi.App,
+        CtxUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response =
+            demo_post(fixture_slash_as("961", "ctx", "[]", "u1", "tester", "g1", "444", "fr-FR"))
+        assert response_text(init).contains("uid=u1 user=tester")
+
+        let done: str = fixture_component_as("962", "961:Done", "u5", "doneuser", "g5", "448", "m5", "pt-BR")
+        let res: http.Response = demo_post(done)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":7,")
+        assert text.contains("view uid=u5 user=doneuser iid=962 guild=g5 channel=448 msg=m5 locale=pt-BR")
+        assert text.contains("seen uid=u5 user=doneuser iid=962 guild=g5 channel=448 msg=m5 locale=pt-BR")
+        assert discord_http.Store.load_record("961", 0i64) is .None
+    }
+}
+
+test "user and message context-menu commands pass their Context to Ui.view" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        CtxUi.App,
+        CtxUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let user_body: str = "{\"id\":\"971\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"guild_id\":\"g7\",\"channel_id\":\"449\",\"locale\":\"it-IT\",\"user\":{\"id\":\"u8\",\"username\":\"menuer\"},\"data\":{\"id\":\"900\",\"name\":\"ctx_user\",\"type\":2,\"target_id\":\"u7\",\"resolved\":{\"users\":{\"u7\":{\"id\":\"u7\",\"username\":\"alice\"}}}}}"
+        let user_text: str = response_text(demo_post(user_body))
+        assert user_text.starts_with("{\"type\":4,")
+        assert user_text.contains("view uid=u8 user=menuer iid=971 guild=g7 channel=449 msg= locale=it-IT")
+        assert user_text.contains("seen target=u7")
+
+        let msg_body: str = "{\"id\":\"972\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"guild_id\":\"g7\",\"channel_id\":\"449\",\"locale\":\"it-IT\",\"user\":{\"id\":\"u8\",\"username\":\"menuer\"},\"data\":{\"id\":\"900\",\"name\":\"ctx_message\",\"type\":3,\"target_id\":\"m8\",\"resolved\":{\"messages\":{\"m8\":{\"id\":\"m8\",\"channel_id\":\"449\",\"flags\":0,\"components\":[]}}}}}"
+        let msg_text: str = response_text(demo_post(msg_body))
+        assert msg_text.starts_with("{\"type\":4,")
+        assert msg_text.contains("view uid=u8 user=menuer iid=972 guild=g7 channel=449 msg= locale=it-IT")
+        assert msg_text.contains("seen target=m8")
+    }
+}
+
+test "a command returning Update passes the invoking Context to the UI" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        CtxUi.App,
+        CtxUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let res: http.Response =
+            demo_post(fixture_slash_as("981", "ctx_modal", "[]", "u9", "commander", "g9", "450", "en-US"))
+        assert response_text(res).starts_with("{\"type\":9,")
+        let rec: ViewRecord = discord_http.Store.load_record("981", 0i64) ?? ViewRecord {}
+        assert rec.state_json == "{\"seen\":\"uid=u9 user=commander iid=981 guild=g9 channel=450 msg= locale=en-US\"}"
+
+        let rendered: http.Response =
+            demo_post(fixture_slash_as("982", "ctx_update", "[]", "u9", "commander", "g9", "450", "en-US"))
+        let text: str = response_text(rendered)
+        assert text.starts_with("{\"type\":4,")
+        assert text.contains("view uid=u9 user=commander iid=982 guild=g9 channel=450 msg= locale=en-US")
+        assert text.contains("seen cmd uid=u9 user=commander iid=982 guild=g9 channel=450 msg= locale=en-US")
+    }
+}
+
+test "ui_view and ui_update pass the Context straight through" {
+    let ctx: Context = Context { interaction_id: "42", user_id: "u9", username: "direct" }
+    let view: View = discord_http.ui_view(ctx.clone(), CtxState {})
+    assert view.components.len() == 3u64
+    assert view.components[0].content == Option<str>.Some("view uid=u9 user=direct iid=42 guild= channel= msg= locale=")
+    let updated: Update<CtxState> = discord_http.ui_update(
+        ctx,
+        CtxState {},
+        EventInput { custom_id: "42:Ping", code: "Ping" },
+    )
+    match updated {
+        .Render { state } => assert state.seen == "uid=u9 user=direct iid=42 guild= channel= msg= locale=",
+        _ => assert false,
     }
 }

@@ -192,7 +192,8 @@ priv fn background_finish<S: std.Json + Ui>(
     ephemeral: bool,
     deactivate: bool,
 ) needs { Store, Rest, std.sys.Clock, std.Log } {
-    let view: View = ui_view<S>(state)
+    let ctx: Context = Context.from_interaction(interaction)
+    let view: View = ui_view<S>(ctx, state)
     let view_key: str = interaction.id.clone()
     let v: View = if deactivate { view.clone().disable_interactive() } else { view.clone() }
     let violations: Vec<Violation> = v.validate(view_key)

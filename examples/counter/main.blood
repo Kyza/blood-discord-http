@@ -34,7 +34,8 @@ pub enum CounterEvent {
 }
 
 impl discord_http.Ui for CounterState {
-    fn view(state: CounterState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: CounterState) -> discord_http.View {
+        let _ = ctx
         discord_http.view()
             .text("**${state.title}**")
             .text("Count: ${state.count} (step ${state.step})")
@@ -57,7 +58,8 @@ impl discord_http.Ui for CounterState {
             ])
     }
 
-    fn update(state: CounterState, input: discord_http.EventInput) -> discord_http.Update<CounterState> {
+    fn update(ctx: discord_http.Context, state: CounterState, input: discord_http.EventInput) -> discord_http.Update<CounterState> {
+        let _ = ctx
         match CounterEvent.decode(input.code, input) {
             .Some(event) => match event {
                 .Increment => discord_http.Update.Render {
@@ -102,6 +104,8 @@ pub struct PollState {
     pub question: str = "",
     pub yes: i64 = 0,
     pub no: i64 = 0,
+    /// The id of the user whose vote was applied last.
+    pub last_voter: str = "",
 }
 
 /// Every component interaction of the poll message.
@@ -112,24 +116,34 @@ pub enum PollEvent {
 }
 
 impl discord_http.Ui for PollState {
-    fn view(state: PollState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: PollState) -> discord_http.View {
         discord_http.view()
             .text("**${state.question}**")
             .text("Yes: ${state.yes} | No: ${state.no}")
+            .text("Viewing as: ${ctx.username}")
+            .text("Last voter: ${state.last_voter}")
             .row([
                 discord_http.button_style("Yes", PollEvent.VoteYes, .Success),
                 discord_http.button_style("No", PollEvent.VoteNo, .Danger),
             ])
     }
 
-    fn update(state: PollState, input: discord_http.EventInput) -> discord_http.Update<PollState> {
+    fn update(ctx: discord_http.Context, state: PollState, input: discord_http.EventInput) -> discord_http.Update<PollState> {
         match PollEvent.decode(input.code, input) {
             .Some(event) => match event {
                 .VoteYes => discord_http.Update.Render {
-                    state: PollState { yes: state.yes + 1i64, ..state.clone() },
+                    state: PollState {
+                        yes: state.yes + 1i64,
+                        last_voter: ctx.user_id.clone(),
+                        ..state.clone()
+                    },
                 },
                 .VoteNo => discord_http.Update.Render {
-                    state: PollState { no: state.no + 1i64, ..state.clone() },
+                    state: PollState {
+                        no: state.no + 1i64,
+                        last_voter: ctx.user_id.clone(),
+                        ..state.clone()
+                    },
                 },
             },
             .None => discord_http.Update.Render { state: state.clone() },
@@ -153,7 +167,8 @@ pub enum WeatherEvent {
 }
 
 impl discord_http.Ui for WeatherState {
-    fn view(state: WeatherState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: WeatherState) -> discord_http.View {
+        let _ = ctx
         let v: discord_http.View = discord_http.view()
             .text("**Weather**")
             .text("City: ${state.city}")
@@ -164,7 +179,8 @@ impl discord_http.Ui for WeatherState {
         }
     }
 
-    fn update(state: WeatherState, input: discord_http.EventInput) -> discord_http.Update<WeatherState> {
+    fn update(ctx: discord_http.Context, state: WeatherState, input: discord_http.EventInput) -> discord_http.Update<WeatherState> {
+        let _ = ctx
         match WeatherEvent.decode(input.code, input) {
             .Some(.Details) => discord_http.Update.Render {
                 state: WeatherState { details: !state.details, ..state.clone() },
@@ -190,7 +206,8 @@ pub enum SlowEvent {
 }
 
 impl discord_http.Ui for SlowState {
-    fn view(state: SlowState) -> discord_http.View {
+    fn view(ctx: discord_http.Context, state: SlowState) -> discord_http.View {
+        let _ = ctx
         let status: str = if state.fetched { "fetched" } else { "not fetched" }
         discord_http.view()
             .text("**Fetched**")
@@ -199,7 +216,8 @@ impl discord_http.Ui for SlowState {
             .row([discord_http.button("Toggle", SlowEvent.Toggle)])
     }
 
-    fn update(state: SlowState, input: discord_http.EventInput) -> discord_http.Update<SlowState> {
+    fn update(ctx: discord_http.Context, state: SlowState, input: discord_http.EventInput) -> discord_http.Update<SlowState> {
+        let _ = ctx
         match SlowEvent.decode(input.code, input) {
             .Some(.Toggle) => discord_http.Update.Render {
                 state: SlowState { fetched: !state.fetched, ..state.clone() },

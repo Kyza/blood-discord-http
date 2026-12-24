@@ -25,7 +25,8 @@ file, so the host bridge queues a multipart `POST` that the JS glue sends as `Fo
 `payload_json` + `files[0]`.
 
 The bot has one UI type: `CounterState` (enum `Counter { title, count }` / `Slow { url }`) with an
-`impl discord_http.Ui for CounterState` that decodes `CounterEvent` from the `EventInput`. Both
+`impl discord_http.Ui for CounterState` whose `view`/`update` receive the interaction
+`discord_http.Context` as `ctx` and decode `CounterEvent` from the `EventInput`. Both
 `handle` and `handle_background` provide
 `discord_http.Settings = discord_http.Settings.Fixed(cfg)` for the parameterless generated
 `CounterUi.App` / `CounterUi.Background` layers, and every stored view record carries
