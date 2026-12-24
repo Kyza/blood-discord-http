@@ -72,6 +72,9 @@
 ///   discord_http.Session, discord_http.Store, discord_http.Rest, std.sys.Clock, std.Log }`.
 /// - `{T}.sync(config: discord_http.Config, scope: discord_http.Scope) -> bool` — `discord_http.sync(config,
 ///   {T}.manifest(), scope)` (needs `http.Client`).
+/// - `{T}.run(config: discord_http.Config, port: u16) -> u8` — `discord_http.run(config,
+///   {T}.manifest(), port)`: `sync` when the first argument is `sync`, else serve on
+///   `127.0.0.1:port`.
 /// - `layer {T}.App(move config: discord_http.Config): http.App needs { {T}, discord_http.Session,
 ///   discord_http.Store, discord_http.Rest, discord_http.Background, std.sys.Clock, std.Log }`.
 namespace discord_http
@@ -135,8 +138,8 @@ namespace discord_http
 /// Item indices of the generated items, for `std.meta.emitted_def`. The order must match the
 /// `items` list built in `build_commands_plan`: manifest, view_of, validate, view_outcome,
 /// invoke_update, decode_event, dispatch_command, dispatch_autocomplete, apply_update, route,
-/// is_background_command, background_ephemeral, App, Background, sync. An item can only refer to
-/// items emitted before it.
+/// is_background_command, background_ephemeral, App, Background, sync, run. An item can only refer
+/// to items emitted before it.
 priv const ITEM_MANIFEST: u64 = 0u64
 priv const ITEM_VIEW_OF: u64 = 1u64
 priv const ITEM_VIEW_OUTCOME: u64 = 3u64
@@ -148,6 +151,7 @@ priv const ITEM_APPLY_UPDATE: u64 = 8u64
 priv const ITEM_ROUTE: u64 = 9u64
 priv const ITEM_IS_BACKGROUND_COMMAND: u64 = 10u64
 priv const ITEM_BACKGROUND_EPHEMERAL: u64 = 11u64
+priv const ITEM_RUN: u64 = 15u64
 
 /// One command parameter, parsed and validated from the method signature and `@Option` attrs.
 priv struct ParamSpec {
@@ -236,6 +240,11 @@ priv struct CommandDefs {
     priv background_handler_def: std.meta.Def,
     priv scope_def: std.meta.Def,
     priv client_def: std.meta.Def,
+    priv env_def: std.meta.Def,
+    priv stdio_def: std.meta.Def,
+    priv tasks_def: std.meta.Def,
+    priv net_def: std.meta.Def,
+    priv poll_def: std.meta.Def,
     priv fn_preamble: std.meta.Def,
     priv fn_enter_context: std.meta.Def,
     priv fn_leave_context: std.meta.Def,
@@ -280,6 +289,7 @@ priv struct CommandDefs {
     priv fn_response_text: std.meta.Def,
     priv fn_router_add: std.meta.Def,
     priv fn_sync: std.meta.Def,
+    priv fn_run: std.meta.Def,
     priv fn_background_decode: std.meta.Def,
     priv fn_background_render: std.meta.Def,
     priv fn_background_deactivate: std.meta.Def,
@@ -2357,6 +2367,46 @@ priv fn emit_sync(
     }
 }
 
+/// Generates `{T}.run(config: discord_http.Config, port: u16) -> u8`:
+/// `discord_http.run(config, {T}.manifest(), port)`.
+priv fn emit_run(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    u: CommandDefs,
+    service: str,
+) -> std.meta.Item {
+    let _ = s
+    let manifest_call: std.meta.Expr = call_item(mut b, ITEM_MANIFEST, []);
+    let run_call: std.meta.Expr = call_fn(mut b, u.fn_run, [
+        read_arg(local_expr(mut b, "config")),
+        read_arg(manifest_call),
+        read_arg(local_expr(mut b, "port")),
+    ]);
+    std.meta.Item.Fn {
+        name: "${service}.run",
+        params: [
+            param_sig("config", named_ty(mut b, u.config_def)),
+            param_sig("port", std.meta.push_ty(mut b, std.meta.TyNode.Scalar { kind: std.meta.Scalar.U16 })),
+        ],
+        return_type: std.meta.push_ty(mut b, std.meta.TyNode.Scalar { kind: std.meta.Scalar.U8 }),
+        needs: [
+            named_ty(mut b, u.env_def),
+            named_ty(mut b, u.stdio_def),
+            named_ty(mut b, u.client_def),
+            named_ty(mut b, u.http_app_def),
+            named_ty(mut b, u.background_def),
+            named_ty(mut b, u.background_handler_def),
+            named_ty(mut b, u.tasks_def),
+            named_ty(mut b, u.net_def),
+            named_ty(mut b, u.poll_def),
+            named_ty(mut b, u.clock_def),
+            named_ty(mut b, u.log_def),
+        ],
+        overflow: std.meta.OverflowMode.Default,
+        body: run_call,
+    }
+}
+
 // ── Plan entry point ───────────────────────────────────────────────────────────────────────
 
 priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } {
@@ -2396,6 +2446,11 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
     let background_handler_def: std.meta.Def = std.meta.declared_use(s, "discord_http.BackgroundHandler")?
     let scope_def: std.meta.Def = std.meta.declared_use(s, "discord_http.Scope")?
     let client_def: std.meta.Def = std.meta.declared_use(s, "http.Client")?
+    let env_def: std.meta.Def = std.meta.declared_use(s, "std.sys.Env")?
+    let stdio_def: std.meta.Def = std.meta.declared_use(s, "std.sys.Stdio")?
+    let tasks_def: std.meta.Def = std.meta.declared_use(s, "std.tasks.Tasks")?
+    let net_def: std.meta.Def = std.meta.declared_use(s, "std.sys.Net")?
+    let poll_def: std.meta.Def = std.meta.declared_use(s, "std.sys.Poll")?
     let fn_preamble: std.meta.Def = std.meta.declared_use(s, "discord_http.preamble")?
     let fn_enter_context: std.meta.Def = std.meta.declared_use(s, "discord_http.enter_context")?
     let fn_leave_context: std.meta.Def = std.meta.declared_use(s, "discord_http.leave_context")?
@@ -2443,6 +2498,7 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
     let fn_from_utf8_lossy: std.meta.Def = std.meta.declared_use(s, "std.text.from_utf8_lossy")?
     let fn_log_error: std.meta.Def = std.meta.declared_use(s, "std.Log.error")?
     let fn_sync: std.meta.Def = std.meta.declared_use(s, "discord_http.sync")?
+    let fn_run: std.meta.Def = std.meta.declared_use(s, "discord_http.run")?
     let fn_background_decode: std.meta.Def = std.meta.declared_use(s, "discord_http.background_decode")?
     let fn_background_render: std.meta.Def = std.meta.declared_use(s, "discord_http.background_render")?
     let fn_background_deactivate: std.meta.Def = std.meta.declared_use(s, "discord_http.background_deactivate")?
@@ -2486,6 +2542,11 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
         background_handler_def,
         scope_def,
         client_def,
+        env_def,
+        stdio_def,
+        tasks_def,
+        net_def,
+        poll_def,
         fn_preamble,
         fn_enter_context,
         fn_leave_context,
@@ -2530,6 +2591,7 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
         fn_response_text,
         fn_router_add,
         fn_sync,
+        fn_run,
         fn_background_decode,
         fn_background_render,
         fn_background_deactivate,
@@ -2550,7 +2612,7 @@ priv fn check_reserved_op_names(ops: Vec<std.meta.OpSig>) fails { std.meta.Refus
             || n == "invoke_update" || n == "decode_event" || n == "dispatch_command"
             || n == "dispatch_autocomplete" || n == "apply_update" || n == "route" || n == "App"
             || n == "is_background_command" || n == "background_ephemeral"
-            || n == "Background" || n == "sync"
+            || n == "Background" || n == "sync" || n == "run"
         {
             fail refuse(n, "operation `${n}` collides with a generated `@derive(discord_http.Commands)` item")
         }
@@ -2758,6 +2820,7 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
     let item_app_layer: std.meta.Item = emit_app_layer(mut b, s, u.clone(), service)
     let item_background_layer: std.meta.Item = emit_background_layer(mut b, s, u.clone(), service, state_ty)
     let item_sync: std.meta.Item = emit_sync(mut b, s, u.clone(), service)
+    let item_run: std.meta.Item = emit_run(mut b, s, u.clone(), service)
 
     let items: Vec<std.meta.Item> = [
         item_manifest,
@@ -2775,6 +2838,7 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
         item_app_layer,
         item_background_layer,
         item_sync,
+        item_run,
     ];
     std.meta.items(b, items)
 }
@@ -2831,6 +2895,11 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         BackgroundHandler,
         Scope,
         http.Client,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.tasks.Tasks,
+        std.sys.Net,
+        std.sys.Poll,
         std.sys.Clock,
         std.Log,
         std.Option,
@@ -2882,6 +2951,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         load_component,
         load_modal,
         sync,
+        run,
         background_decode,
         background_render,
         background_deactivate,
@@ -2905,6 +2975,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         "layer {T}.App",
         "layer {T}.Background",
         "fn {T}.sync",
+        "fn {T}.run",
     ],
 )
 pub trait Commands {}

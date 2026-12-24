@@ -288,7 +288,10 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
     Durable Object serializes; KV is last-write-wins.
 - `discord_http.Config` — public key (hex), application id, bot token, endpoint path (default `/`),
   view TTL, strings. Sync settings moved to `discord_http.ServeOptions.sync` (`SyncOptions { config,
-  manifest_json, scope }`).
+  manifest_json, scope }`). `discord_http.Config.from_env()` reads `DISCORD_PUBLIC_KEY` (required,
+  64 hex), `DISCORD_APPLICATION_ID` (required, non-empty) and `DISCORD_BOT_TOKEN` (optional,
+  default `""`); failures are `discord_http.ConfigError { Missing { name }, InvalidPublicKey {
+  reason } }`, which has `describe()`. `DISCORD_GUILD_ID` is read by `discord_http.run`.
 - `discord_http.Strings` — every library-generated string, default English, overridable (for a
   localization library). Includes expired-click text, handler failure text, unknown command,
   view violation, etc.
@@ -412,7 +415,8 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   `{T}.is_background_command(interaction) -> bool` (match on the command key),
   `{T}.background_ephemeral(interaction) -> bool` (matches a `background: true, ephemeral: true`
   command), `{T}.sync(config, scope) -> bool` (`discord_http.sync(config, {T}.manifest(), scope)`),
-  `layer {T}.Background(move config: discord_http.Config): discord_http.BackgroundHandler needs { {T},
+  `{T}.run(config, port) -> u8` (`discord_http.run(config, {T}.manifest(), port)`), `layer
+  {T}.Background(move config: discord_http.Config): discord_http.BackgroundHandler needs { {T},
   discord_http.Session, discord_http.Store, discord_http.Rest, std.sys.Clock, std.Log }`, and
   `layer {T}.App(move config: discord_http.Config): http.App needs { {T}, discord_http.Session,
   discord_http.Store, discord_http.Rest, discord_http.Background, std.sys.Clock, std.Log }`.
@@ -492,6 +496,15 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
 - Explicit `discord_http.sync(...)`; `discord_http.serve_with(port, ServeOptions { sync: Some(SyncOptions
   { ... }) })` runs it before serving (logging on failure and continuing); `discord_http.serve` and
   the default `ServeOptions` do no automatic sync.
+- `discord_http.run(config, manifest_json, port) -> u8` and
+  `discord_http.run_args(config, manifest_json, port, args) -> u8` are the CLI entry points: when
+  the first argument is `sync`, a non-empty `DISCORD_GUILD_ID` selects `Scope.Guild { id }` and
+  anything else `Scope.Global`, an empty `config.bot_token` prints
+  `discord: DISCORD_BOT_TOKEN is required for sync` and returns `1`, and `sync` success/failure
+  prints `discord: commands synced` / `discord: command sync failed` (return `0`/`1`). Without
+  `sync`, it prints `discord: listening on 127.0.0.1:{port}` and serves; `std.sys.IoError` prints
+  `discord: server failed: {kind}` and `http.RouteConflict` prints `discord: route conflict`, both
+  returning `1`. `run` passes `std.os.args()` to `run_args`.
 - Blood refuses `Copy` on `discord_http.Scope` because its `Guild { id: str }` field holds text
   (`invalid_copy`); `Scope` derives `std.Eq` and `std.Show` only.
 - Example bot syncs a guild in dev (instant), global in production.
@@ -504,6 +517,8 @@ layer CounterLive: CounterUi needs { discord_http.Session } {
   `http.LOOPBACK`), `workers` (default `DEFAULT_BACKGROUND_WORKERS`), `drain_ms` (default 5000),
   `sync` (`Option.None` default; `Some(SyncOptions { config, manifest_json, scope })` runs
   `discord_http.sync` first).
+- `discord_http.Defaults` is a root-provide bundle of the layers a native bot needs:
+  `{ std.Log.Null, Session.Jobs, Store.Memory, Rest.Http, Background.Memory, http.Client.Host }`.
 - `serve` / `serve_with` open a `scope`, fork `workers` tasks running `Background.take()` ->
   `BackgroundHandler.run(job)` (exit on `BackgroundClosed`), `defer` `Background.close()` and join
   every worker, then call `http.serve_with(port, http.ServeOptions { addr, drain_ms }, |_|

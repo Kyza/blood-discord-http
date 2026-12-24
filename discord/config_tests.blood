@@ -1,0 +1,88 @@
+/// Tests for `discord_http.Config.from_env` and `ConfigError`.
+namespace discord_http
+
+priv const CONFIG_TEST_PUBLIC_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "Config.from_env reads the public key, application id and bot token" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_PUBLIC_KEY", CONFIG_TEST_PUBLIC_KEY)
+        std.sys.Env.Test.set("DISCORD_APPLICATION_ID", "222")
+        std.sys.Env.Test.set("DISCORD_BOT_TOKEN", "bot-token")
+        let config: Config = Config.from_env()?
+        assert config.public_key == PublicKey.from_hex(CONFIG_TEST_PUBLIC_KEY)?
+        assert config.application_id == "222"
+        assert config.bot_token == "bot-token"
+        assert config.endpoint_path == "/"
+    }
+}
+
+test "Config.from_env defaults the optional bot token to empty" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_PUBLIC_KEY", CONFIG_TEST_PUBLIC_KEY)
+        std.sys.Env.Test.set("DISCORD_APPLICATION_ID", "222")
+        std.sys.Env.Test.unset("DISCORD_BOT_TOKEN")
+        let config: Config = Config.from_env()?
+        assert config.bot_token == ""
+    }
+}
+
+test "Config.from_env reports a missing DISCORD_PUBLIC_KEY" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_APPLICATION_ID", "222")
+        let err: ConfigError = try {
+            let _ = Config.from_env()?
+            ConfigError.Missing { name: "" }
+        } catch {
+            e => e,
+        }
+        assert err == ConfigError.Missing { name: "DISCORD_PUBLIC_KEY" }
+        assert err.describe() == "DISCORD_PUBLIC_KEY is required"
+    }
+}
+
+test "Config.from_env reports an invalid DISCORD_PUBLIC_KEY" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_APPLICATION_ID", "222")
+        std.sys.Env.Test.set("DISCORD_PUBLIC_KEY", "not-hex")
+        let bad_hex: ConfigError = try {
+            let _ = Config.from_env()?
+            ConfigError.Missing { name: "" }
+        } catch {
+            e => e,
+        }
+        assert bad_hex == ConfigError.InvalidPublicKey { reason: "must be 64 hex characters" }
+        assert bad_hex.describe() == "invalid DISCORD_PUBLIC_KEY: must be 64 hex characters"
+
+        std.sys.Env.Test.set("DISCORD_PUBLIC_KEY", "abcd")
+        let short: ConfigError = try {
+            let _ = Config.from_env()?
+            ConfigError.Missing { name: "" }
+        } catch {
+            e => e,
+        }
+        assert short == ConfigError.InvalidPublicKey { reason: "must be 64 hex characters" }
+    }
+}
+
+test "Config.from_env requires a non-empty DISCORD_APPLICATION_ID" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_PUBLIC_KEY", CONFIG_TEST_PUBLIC_KEY)
+        let missing: ConfigError = try {
+            let _ = Config.from_env()?
+            ConfigError.Missing { name: "" }
+        } catch {
+            e => e,
+        }
+        assert missing == ConfigError.Missing { name: "DISCORD_APPLICATION_ID" }
+        assert missing.describe() == "DISCORD_APPLICATION_ID is required"
+
+        std.sys.Env.Test.set("DISCORD_APPLICATION_ID", "")
+        let empty: ConfigError = try {
+            let _ = Config.from_env()?
+            ConfigError.Missing { name: "" }
+        } catch {
+            e => e,
+        }
+        assert empty == ConfigError.Missing { name: "DISCORD_APPLICATION_ID" }
+    }
+}

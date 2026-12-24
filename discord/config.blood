@@ -35,6 +35,54 @@ pub fn Config.from_hex(public_key_hex: str) -> Config fails { std.Malformed } {
     Config { public_key: PublicKey.from_hex(public_key_hex)? }
 }
 
+/// Why [[Config.from_env]] failed.
+@derive(std.Eq, std.Show)
+pub enum ConfigError {
+    /// A required environment variable was unset or empty.
+    Missing { name: str },
+    /// `DISCORD_PUBLIC_KEY` was not a 64-character hex Ed25519 public key.
+    InvalidPublicKey { reason: str },
+}
+
+/// Human-readable message for a configuration error.
+pub fn ConfigError.describe(e: ConfigError) -> str {
+    match e {
+        .Missing { name } => "${name} is required",
+        .InvalidPublicKey { reason } => "invalid DISCORD_PUBLIC_KEY: ${reason}",
+    }
+}
+
+/// Builds a Config from the environment: `DISCORD_PUBLIC_KEY` (required, 64 hex characters),
+/// `DISCORD_APPLICATION_ID` (required, non-empty) and `DISCORD_BOT_TOKEN` (optional, default
+/// `""`). `DISCORD_GUILD_ID` is read by `discord_http.run` when syncing.
+pub fn Config.from_env() -> Config needs { std.sys.Env } fails { ConfigError } {
+    let public_key_hex: str = match std.sys.Env.var("DISCORD_PUBLIC_KEY") {
+        .Some(value) => value.clone(),
+        .None => fail ConfigError.Missing { name: "DISCORD_PUBLIC_KEY" },
+    }
+    let public_key: PublicKey = try {
+        PublicKey.from_hex(public_key_hex)?
+    } catch {
+        std.Malformed { .. } => fail ConfigError.InvalidPublicKey { reason: "must be 64 hex characters" },
+    }
+    let application_id: str = match std.sys.Env.var("DISCORD_APPLICATION_ID") {
+        .Some(value) => value.clone(),
+        .None => fail ConfigError.Missing { name: "DISCORD_APPLICATION_ID" },
+    }
+    if application_id.len == 0u64 {
+        fail ConfigError.Missing { name: "DISCORD_APPLICATION_ID" }
+    }
+    let bot_token: str = match std.sys.Env.var("DISCORD_BOT_TOKEN") {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    Config {
+        public_key,
+        application_id,
+        bot_token,
+    }
+}
+
 /// Escape hatch for unknown or future Discord components: an event payload delivered verbatim
 /// to an event variant holding a `discord_http.RawEvent`.
 @derive(std.Json, std.Eq, std.Show)
