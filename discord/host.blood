@@ -1,0 +1,28 @@
+/// The synchronous host bridge used by the wasm/Workers adapter: the JS glue implements it
+/// over `extern service` imports, records the requested KV/REST/background effects during the
+/// wasm call, and performs the async work after the wasm call returns.
+namespace discord
+
+/// Host operations a wasm package provides to [[HostClock]], [[Store.Host]], [[Rest.Host]] and
+/// [[Background.Host]]. Native builds never provide it.
+pub shareable service HostCalls {
+    /// Nanoseconds from the host clock.
+    fn now_ns() -> u64
+    /// Queues a KV write under `key` (`ttl_ns` 0 = no expiry).
+    fn store_put(key: str, value: str, ttl_ns: u64)
+    /// Queues a KV delete of `key`.
+    fn store_delete(key: str)
+    /// Queues an outbound HTTP request (`method`, `url`, `body`).
+    fn rest_request(method: str, url: str, body: str)
+    /// Queues a background interaction (raw interaction JSON) for a second wasm call.
+    fn background_submit(interaction_json: str)
+}
+
+/// `std.sys.Clock` over [[HostCalls]]: Blood 0.0.20's `Clock.Live.now`/`wall` return 0 on
+/// wasm32-unknown-unknown and its `sleep`/`zone_offset` do not link there.
+pub layer HostClock: std.sys.Clock needs { HostCalls } {
+    fn now() -> u64 { HostCalls.now_ns() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: HostCalls.now_ns().to_i64() } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0i64 }
+    fn sleep(_d: std.time.Duration) {}
+}

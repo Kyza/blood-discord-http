@@ -1,0 +1,26 @@
+/// Cloudflare Workers example for `discord_http`: builds to wasm32-unknown-unknown and exports
+/// `handle` and `handle_background` for the Workers JS glue in `workers/`.
+Package {
+    name: "counter_workers"
+    entry: "counter_workers.main"
+    deps: [
+        Dep {
+            name: "discord_http"
+            source: .Path { path: "../../discord" }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "handle",
+            "handle_background",
+            "host_now_ns",
+            "host_store_put",
+            "host_store_delete",
+            "host_rest_request",
+            "host_background_submit",
+        ]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

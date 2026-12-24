@@ -19,6 +19,7 @@ autocomplete all run through one reactive `State -> View` loop.
 - [Derive surface reference](#derive-surface-reference)
 - [Runtime pieces](#runtime-pieces)
 - [Native serve and sync](#native-serve-and-sync)
+- [Cloudflare Workers](#cloudflare-workers)
 - [Components V2](#components-v2)
 - [Testing with the testkit](#testing-with-the-testkit)
 - [The example bot](#the-example-bot)
@@ -422,8 +423,11 @@ hex application public key; `PublicKey.from_hex` does the same for the key alone
 Helpers: `Store.load_record(key, now_ns) -> Option<ViewRecord>`,
 `Store.save_record(key, record, now_ns, ttl_ns)` and `Store.delete_record(key)`.
 `discord.Store.Memory` is the in-process layer (`std.sync.Shared<std.sync.Mutex<Map<str,
-StoredEntry>>>`), safe across `PoolTasks` forks and fresh per `provide` block in tests. Other
-layers (for example a SQLite/Postgres/database-backed layer) can implement the same service.
+StoredEntry>>>`), safe across `PoolTasks` forks and fresh per `provide` block in tests.
+`discord.Store.Host(move preloaded: Option<str>)` is the wasm/Workers layer: `get` returns the
+value the JS glue preloaded for the request's view key (honoring the record's `expires_at_ns`),
+and `put`/`delete` queue host KV writes through `discord.HostCalls`. Other layers (for example a
+SQLite/Postgres/database-backed layer) can implement the same service.
 
 A `ViewRecord` persists: `view_key`, `state_json`, `rendered_json`, `memo_json`,
 `created_ns`, `updated_ns`, `expires_at_ns`, `message_id`, `channel_id`, `closed`.
@@ -450,6 +454,10 @@ pub service Rest {
 Non-2xx and transport failures answer `false`; the runtime logs and falls back to
 `config.strings.failed` where applicable.
 
+`discord.Rest.Host` implements `Rest` over `discord.HostCalls` for wasm hosts: each call queues
+the request with `host_rest_request` and answers `true` (the JS glue performs the `fetch` after
+the wasm call returns).
+
 ### `discord.Session` and `discord.Context`
 
 `Session` has `current() -> Context`, `enter(move ctx: Context)`, `leave()`.
@@ -472,6 +480,9 @@ close()
 - `BackgroundClosed {}`
 - `BackgroundHandler { run(job: BackgroundJob) }` — generated `{T}.Background` implements it.
 - `Background.Memory` uses a `std.sync.Channel<BackgroundJob>` of capacity 256.
+- `Background.Host` is the wasm/Workers layer: `submit` queues the raw interaction JSON with
+  `host_background_submit` and answers `true`, `take` fails `BackgroundClosed`, and `close` is a
+  no-op. The JS glue runs the `handle_background` export in `ctx.waitUntil`.
 - `DEFAULT_BACKGROUND_WORKERS = 4`, `DEFAULT_BACKGROUND_CAPACITY = 256`.
 
 Helpers in `discord/background.blood`: `background_decode(interaction_json)`,
@@ -562,6 +573,112 @@ pub fn sync(config: Config, manifest_json: str, scope: Scope) -> bool needs { ht
 - Guild registration is instant; global commands propagate via Discord's read-repair and can
   take time to appear. Discord also rate-limits command registration (200 creates/day/guild
   per its docs), so register a guild while iterating.
+
+## Cloudflare Workers
+
+`examples/counter_workers/` is a real Cloudflare Workers adapter: a Blood `wasm32-unknown-unknown`
+package (`counter_workers`) exporting the Discord interaction handler, the JS glue that
+provides the host imports and drains queued effects, `wrangler.toml`, a sync script and a Node
+harness. Full details are in
+[examples/counter_workers/README.md](examples/counter_workers/README.md).
+
+### How the glue works
+
+- **Build:** `blood build counter_workers.main --target wasm32-unknown-unknown --emit cdylib
+  -o counter_workers.wasm` with `BLOOD_WASM_LD` pointing at `wasm-ld` (not on `PATH` here).
+  The module exports `handle` and `handle_background` plus `memory`, `__wasm_call_ctors`,
+  `blood_alloc` and `blood_free`.
+- **ABI (host-owned out buffer):**
+  - `@export("handle") pub fn handle(headers: [u8], body: [u8], preloaded: [u8], mut out: [u8]) -> u32`
+  - `@export("handle_background") pub fn handle_background(interaction_json: [u8], mut out: [u8]) -> u32`
+  - Slices cross as `(ptr, len)`. The export returns the envelope size written, or the size
+    needed when `out` is too small (two-call protocol). The envelope is:
+    `u16 LE status` (bytes 0-1), two reserved zero bytes (bytes 2-3), then the response body
+    bytes (bytes 4..). `glue.js` maps status 200 to `application/json` and other statuses to
+    `text/plain; charset=utf-8`.
+  - `headers` is the raw header block text (`Name: value\r\n` lines); the Blood export feeds it
+    to `http.call(.Post, "/", headers_text, body_text)`.
+- **Host imports** (`shareable extern service Host` in `main.blood`, module `env` in JS):
+  `host_now_ns() -> u64`, `host_store_put(key, value, ttl_ns)`, `host_store_delete(key)`,
+  `host_rest_request(method, url, body)`, `host_background_submit(interaction_json)`. Slices
+  are `(ptr, len)`. Host calls only record effects: the async work happens after wasm returns.
+- **Library seam:** `discord.HostCalls` (`discord/host.blood`) is implemented by the example's
+  `HostBridge` layer over the extern service. The library layers over it are:
+  - `discord.HostClock: std.sys.Clock` — Blood 0.0.20's `Clock.Live.now`/`wall` return 0 on
+    wasm32-unknown-unknown, so the host clock import is required.
+  - `discord.Store.Host(move preloaded: Option<str>): Store` — `get` returns the preloaded KV
+    value for the request's view key (unless the record is expired), `put`/`delete` queue host
+    KV writes.
+  - `discord.Rest.Host: Rest` — queues `PATCH`/`POST`/`DELETE` to the Discord webhook URLs via
+    `host_rest_request` and answers `true`.
+  - `discord.Background.Host: Background` — `submit` calls `host_background_submit` and answers
+    `true`; `take` fails `BackgroundClosed`; `close` is a no-op.
+- **KV preload:** Workers KV is async and Blood wasm cannot await, so the JS glue computes the
+  view key before calling wasm and awaits the KV read: `interaction.id` for type 2 commands,
+  the prefix before `:` of `data.custom_id` for types 3 and 5, and nothing for types 1 and 4.
+  It passes the value in `preloaded`; after wasm returns it awaits the queued KV
+  puts/deletes (TTL converted to KV's `expirationTtl` in seconds, minimum 60) and the queued
+  `fetch()` REST calls.
+- **Background commands:** `discord.Background.Host.submit` queues the raw interaction JSON and
+  the App answers type 5 immediately. The Worker schedules `ctx.waitUntil(task)`: the task calls
+  the second wasm export `handle_background(interaction_json, out)`, then awaits the queued KV
+  writes and the `PATCH .../messages/@original` fetch.
+- **Wasm build size (this example):** 1,032,448 bytes raw / 333,885 bytes `gzip -9 -n`.
+
+### KV setup, deploy and endpoint
+
+```sh
+cd examples/counter_workers
+wrangler kv namespace create STORE
+# put the printed id into wrangler.toml [[kv_namespaces]] id (binding is STORE)
+npx wrangler deploy
+```
+
+`wrangler.toml` uses `main = "workers/index.js"`, a `compatibility_date`, and the `STORE` KV
+binding with a placeholder id. Wrangler bundles the `.wasm` import as a `WebAssembly.Module`;
+`workers/index.js` calls `createWorker(wasmModule)` once at module top level, which instantiates
+the wasm and calls `__wasm_call_ctors()` once.
+
+Set the Discord application's **Interactions Endpoint URL** to the Worker URL
+(`https://<name>.<subdomain>.workers.dev/`). Discord sends a signed PING; the Worker returns
+`200 application/json` `{"type":1}`.
+
+Register the commands with the sync script (requires `DISCORD_APPLICATION_ID` and
+`DISCORD_BOT_TOKEN`; `DISCORD_GUILD_ID` registers guild commands instead of global ones):
+
+```sh
+cd examples/counter_workers
+node workers/sync.mjs
+```
+
+The native equivalent is `examples/counter`'s `blood run counter_bot.main -- sync`.
+
+### Limits
+
+- **CPU time:** Cloudflare Workers Free is **10 ms CPU per request**; Paid is **30 s CPU per
+  request** by default (up to 5 min). Ed25519 verification is ~0.12 ms, plus JSON/view work.
+- **`ctx.waitUntil()`:** keeps the Worker alive for up to **30 s** after the response. The
+  initial type 5 answer is returned immediately; `handle_background` and its `PATCH @original`
+  run under `waitUntil`.
+- Discord requires the initial interaction response within 3 seconds; the deferred type 5
+  response avoids that limit for background work.
+- KV is eventually consistent and last-write-wins; `expirationTtl` has a 60-second minimum.
+- `Rest.Host` answers `true` before the async fetch runs; non-2xx responses are logged by the
+  glue (`counter_workers: <METHOD> <url> -> <status>`).
+
+### Local test harness
+
+```sh
+cd examples/counter_workers
+BLOOD_WASM_LD=/home/kyza/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld/wasm-ld \
+  blood build counter_workers.main --target wasm32-unknown-unknown --emit cdylib -o counter_workers.wasm
+node workers/test.mjs
+```
+
+The harness loads the built wasm, provides the host imports through the real glue, mocks KV
+with an async `Map`, replaces `fetch` with a recorder, signs requests with Node Web Crypto
+Ed25519, and covers PING, `/counter start=5`, button clicks, no-op type 6, modal open/submit,
+401 on an invalid signature, expired state and the background `/slow` PATCH flow.
 
 ## Components V2
 
@@ -870,7 +987,12 @@ blood check
 blood test
 blood lint discord
 blood lint examples/counter
+blood lint examples/counter_workers
 cd examples/counter && blood build -o ../../.scratch/counter_bot
+cd examples/counter_workers && \
+  BLOOD_WASM_LD=/home/kyza/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld/wasm-ld \
+  blood build counter_workers.main --target wasm32-unknown-unknown --emit cdylib -o counter_workers.wasm
+cd examples/counter_workers && node workers/test.mjs
 ```
 
 `blood check` and `blood test` cover every workspace member (`discord` and `examples/*`).
@@ -893,8 +1015,9 @@ and `tls.io` packages.
 | `discord/config.blood` | `Config`, `Strings`, `Config.from_hex`, `RawEvent` |
 | `discord/limits.blood` | Discord limit constants and `Violation` |
 | `discord/record.blood` | `ViewRecord`, `DEFAULT_TTL_NS`, record JSON helpers |
-| `discord/store.blood` | `Store` service, `Store.Memory`, record load/save/delete helpers |
-| `discord/rest.blood` | `Rest` service, `Rest.Http`, Discord webhook URLs |
+| `discord/store.blood` | `Store` service, `Store.Memory`, `Store.Host` (preloaded KV + host writes), record load/save/delete helpers |
+| `discord/host.blood` | `HostCalls` synchronous host seam, `HostClock` (`std.sys.Clock` over `HostCalls`) |
+| `discord/rest.blood` | `Rest` service, `Rest.Http`, `Rest.Host`, Discord webhook URLs |
 | `discord/background.blood` | `Background` queue, `Background.Memory`, `BackgroundJob`, `BackgroundHandler`, background helpers |
 | `discord/runtime.blood` | Request preamble, dispatch glue, view/effect application, diff and responses |
 | `discord/commands.blood` | `@derive(discord.Commands)` deriver and manifest generation |

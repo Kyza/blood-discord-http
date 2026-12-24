@@ -1,0 +1,8 @@
+name = "counter_workers"
+main = "workers/index.js"
+compatibility_date = "2026-12-24"
+
+# Replace `id` with the KV namespace id from `wrangler kv namespace create STORE`.
+[[kv_namespaces]]
+binding = "STORE"
+id = "00000000000000000000000000000000"

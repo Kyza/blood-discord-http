@@ -2,3 +2,4 @@
 .worktrees/
 .scratch/
 target/
+examples/counter_workers/counter_workers.wasm

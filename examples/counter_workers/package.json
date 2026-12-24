@@ -1,0 +1,8 @@
+{
+  "name": "counter-workers",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node workers/test.mjs"
+  }
+}

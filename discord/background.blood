@@ -60,6 +60,22 @@ pub layer Background.Memory: Background {
     }
 }
 
+/// Background over [[HostCalls]] for wasm hosts: `submit` records the raw interaction JSON
+/// with `host_background_submit` (the JS glue runs the `handle_background` export in
+/// `ctx.waitUntil`), `take` has nothing to take and `close` is a no-op.
+pub layer Background.Host: Background needs { HostCalls } {
+    fn submit(job: BackgroundJob) -> bool {
+        HostCalls.background_submit(job.interaction_json)
+        true
+    }
+
+    fn take() -> BackgroundJob fails { BackgroundClosed } {
+        fail BackgroundClosed {}
+    }
+
+    fn close() {}
+}
+
 /// Consumes the linear channel at layer teardown, dropping queued jobs.
 priv fn background_drain(move jobs: std.sync.Channel<BackgroundJob>) {
     let _ = std.sync.Channel.into_vec<BackgroundJob>(move jobs)

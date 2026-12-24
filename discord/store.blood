@@ -51,6 +51,30 @@ pub layer Store.Memory: Store {
     }
 }
 
+/// Store over [[HostCalls]] for wasm hosts: `get` answers `preloaded` (the value the JS glue
+/// fetched for the request's view key before calling wasm, unless it has expired) and
+/// `put`/`delete` queue host KV writes performed after the wasm call returns.
+pub layer Store.Host(move preloaded: Option<str>): Store needs { HostCalls } {
+    fn get(_key: str, now_ns: i64) -> Option<str> {
+        match preloaded.clone() {
+            .None => Option.None,
+            .Some(text) => match ViewRecord.from_json(text) {
+                .Some(record) => if record.is_expired(now_ns) { Option.None } else { Option.Some(text) },
+                .None => Option.Some(text),
+            },
+        }
+    }
+
+    fn put(key: str, value: str, now_ns: i64, ttl_ns: u64) {
+        let _ = now_ns
+        HostCalls.store_put(key, value, ttl_ns)
+    }
+
+    fn delete(key: str) {
+        HostCalls.store_delete(key)
+    }
+}
+
 /// Loads and decodes the record for `key`, or `None` when missing, expired or malformed.
 pub fn Store.load_record(key: str, now_ns: i64) -> Option<ViewRecord> needs { Store } {
     if Store.get(key, now_ns) is .Some(text) {

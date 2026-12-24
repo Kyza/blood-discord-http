@@ -499,7 +499,7 @@ layer CounterLive: CounterUi needs { discord.Session } {
   for host fetch/clock. Provided host Clock layer over `host_now_ns` (0.0.20
   `Clock.Live.now/wall` return 0 on wasm).
 - JS glue (`examples/counter_workers/workers/index.js`):
-  - `fetch(request)`: read raw body bytes; call `handle(headers_bytes, body_bytes, out)`; return
+  - `fetch(request)`: read raw body bytes; call `handle(headers_bytes, body_bytes, preloaded_bytes, out)`; return
     the Response it produced.
   - State store calls (KV or Durable Object) are async in Workers, so the JS glue performs them
     around the synchronous wasm calls: parse/plan call -> await store load -> handle with state
@@ -509,6 +509,19 @@ layer CounterLive: CounterUi needs { discord.Session } {
     cannot await fetch.
   - Workers CPU limits: Free 10 ms/request, Paid 30 s default (5 min max); `waitUntil` up to
     30 s.
+- Settled adapter shape (`examples/counter_workers`):
+  - Library seam `discord.HostCalls` (`discord/host.blood`): `now_ns`, `store_put`,
+    `store_delete`, `rest_request`, `background_submit`. Library layers `discord.HostClock`,
+    `discord.Store.Host(move preloaded: Option<str>)`, `discord.Rest.Host` and
+    `discord.Background.Host` depend on it. The example declares `shareable extern service Host`
+    with the five wasm imports and implements the seam with `HostBridge`.
+  - Exports: `handle(headers, body, preloaded, mut out) -> u32` and
+    `handle_background(interaction_json, mut out) -> u32`; out-buffer envelope = `u16 LE status`
+    + 2 reserved zero bytes + body bytes; return bytes written or needed size (two-call).
+  - `Store.Host.get` returns the preloaded KV value for the request's view key (checking the
+    record's `expires_at_ns`); `put`/`delete` queue `host_store_put`/`host_store_delete`.
+  - View key computed in JS: `interaction.id` (type 2), `custom_id` prefix before `:` (types 3
+    and 5), none (types 1 and 4).
 - Registration/sync on Workers: JS glue or native CLI performs the outbound REST call with
   `fetch`; Blood core provides the manifest JSON.
 

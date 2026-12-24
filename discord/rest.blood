@@ -66,3 +66,23 @@ pub layer Rest.Http: Rest needs { http.Client } {
         }
     }
 }
+
+/// `Rest` over [[HostCalls]] for wasm hosts: each call queues the outbound request with
+/// `host_rest_request` and answers `true` (the JS glue performs the `fetch` after the wasm call
+/// returns, so its status is not known here).
+pub layer Rest.Host: Rest needs { HostCalls } {
+    fn edit_original(application_id: str, token: str, payload_json: str) -> bool {
+        HostCalls.rest_request("PATCH", rest_original_url(application_id, token), payload_json)
+        true
+    }
+
+    fn followup(application_id: str, token: str, payload_json: str) -> bool {
+        HostCalls.rest_request("POST", rest_webhook_url(application_id, token), payload_json)
+        true
+    }
+
+    fn delete_original(application_id: str, token: str) -> bool {
+        HostCalls.rest_request("DELETE", rest_original_url(application_id, token), "")
+        true
+    }
+}

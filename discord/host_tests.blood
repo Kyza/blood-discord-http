@@ -1,0 +1,132 @@
+/// Tests for the synchronous host bridge: `HostClock`, `Store.Host`, `Rest.Host` and
+/// `Background.Host` over a recording `HostCalls` layer.
+namespace discord
+
+/// Reads what the recording `HostCalls` layer recorded.
+priv shareable service HostProbe {
+    fn puts() -> Vec<str>
+    fn deletes() -> Vec<str>
+    fn requests() -> Vec<str>
+    fn backgrounds() -> Vec<str>
+    fn now() -> u64
+}
+
+/// A `HostCalls` layer that records every call in mutex-protected vectors.
+priv layer HostProbeMem: HostCalls, HostProbe {
+    let puts_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
+    let deletes_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
+    let requests_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
+    let backgrounds_log: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(Vec.new<str>())
+
+    fn now_ns() -> u64 { 1234567890123u64 }
+
+    fn store_put(key: str, value: str, ttl_ns: u64) {
+        puts_log.with(|mut v: Vec<str>| -> () {
+            v.push("${key}|${value}|${ttl_ns}")
+        })
+    }
+
+    fn store_delete(key: str) {
+        deletes_log.with(|mut v: Vec<str>| -> () { v.push(key.clone()) })
+    }
+
+    fn rest_request(method: str, url: str, body: str) {
+        requests_log.with(|mut v: Vec<str>| -> () {
+            v.push("${method}|${url}|${body}")
+        })
+    }
+
+    fn background_submit(interaction_json: str) {
+        backgrounds_log.with(|mut v: Vec<str>| -> () { v.push(interaction_json.clone()) })
+    }
+
+    fn puts() -> Vec<str> { puts_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
+    fn deletes() -> Vec<str> { deletes_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
+    fn requests() -> Vec<str> { requests_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
+    fn backgrounds() -> Vec<str> { backgrounds_log.with(|mut v: Vec<str>| -> Vec<str> { v.clone() }) }
+    fn now() -> u64 { 1234567890123u64 }
+}
+
+test "HostClock reads HostCalls.now_ns for now and wall, and sleep is a no-op" {
+    provide { HostProbeMem, std.sys.Clock = HostClock } {
+        assert std.sys.Clock.now() == 1234567890123u64
+        assert std.sys.Clock.wall().ns == 1234567890123i64
+        std.sys.Clock.sleep(std.time.millis(1000))
+        let offset: i64 = try {
+            std.sys.Clock.zone_offset(std.time.Timestamp { ns: 0 })?
+        } catch {
+            std.sys.IoError { .. } => 999i64,
+        }
+        assert offset == 0i64
+    }
+}
+
+test "Store.Host returns the preloaded value, honors the record expiry, and forwards put/delete" {
+    let record: ViewRecord = ViewRecord {
+        view_key: "view-1",
+        state_json: "{\"count\":1}",
+        rendered_json: "[]",
+        memo_json: "",
+        created_ns: 100i64,
+        updated_ns: 100i64,
+        expires_at_ns: 200i64,
+        message_id: "",
+        channel_id: "",
+        closed: false,
+    }
+    let preloaded: Option<str> = Option<str>.Some(ViewRecord.to_json(record))
+    provide {
+        HostProbeMem,
+        discord.Store = discord.Store.Host(preloaded),
+    } {
+        assert discord.Store.get("view-1", 199i64) == Option<str>.Some(ViewRecord.to_json(record))
+        assert discord.Store.get("view-1", 200i64) is .None
+        discord.Store.put("view-1", "value", 100i64, 500u64)
+        discord.Store.delete("view-1")
+        assert HostProbe.puts() == ["view-1|value|500"]
+        assert HostProbe.deletes() == ["view-1"]
+    }
+}
+
+test "Store.Host with no preloaded value answers None" {
+    provide {
+        HostProbeMem,
+        discord.Store = discord.Store.Host(Option<str>.None),
+    } {
+        assert discord.Store.get("view-1", 0i64) is .None
+    }
+}
+
+test "Rest.Host queues edit_original, followup and delete_original through HostCalls" {
+    provide {
+        HostProbeMem,
+        discord.Rest = discord.Rest.Host,
+    } {
+        assert discord.Rest.edit_original("222", "tok", "{\"content\":\"edited\"}")
+        assert discord.Rest.followup("222", "tok", "{\"content\":\"followup\"}")
+        assert discord.Rest.delete_original("222", "tok")
+        let reqs: Vec<str> = HostProbe.requests()
+        assert reqs.len() == 3u64
+        assert reqs[0] == "PATCH|https://discord.com/api/v10/webhooks/222/tok/messages/@original|{\"content\":\"edited\"}"
+        assert reqs[1] == "POST|https://discord.com/api/v10/webhooks/222/tok|{\"content\":\"followup\"}"
+        assert reqs[2] == "DELETE|https://discord.com/api/v10/webhooks/222/tok/messages/@original|"
+    }
+}
+
+test "Background.Host records submits, refuses take with BackgroundClosed and closes as a no-op" {
+    provide {
+        HostProbeMem,
+        discord.Background = discord.Background.Host,
+    } {
+        assert discord.Background.submit(BackgroundJob { interaction_json: "{\"id\":\"1\"}" })
+        assert HostProbe.backgrounds() == ["{\"id\":\"1\"}"]
+        let closed: bool = try {
+            let _ = discord.Background.take()?
+            false
+        } catch {
+            BackgroundClosed { .. } => true,
+        }
+        assert closed
+        discord.Background.close()
+    }
+}
