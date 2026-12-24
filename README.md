@@ -43,19 +43,21 @@ Dep {
         rev: "<commit hash>"
         path: "discord"
     }
-    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
 }
 Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 ```
 
 **Replace `<commit hash>` with a 40-hex commit SHA from
 https://github.com/Kyza/blood-discord-http/commits/trunk, then run `blood pkg lock`** to pin it in
-`package.lock`. `path: "discord"` picks the library package inside the repository.
+`package.lock`. `path: "discord"` picks the library package inside the repository. `.Env` and
+`.Stdio` on `discord_http` are needed by `Config.from_env` and `discord_http.run`.
 
 Blood can also add the dependency and print the matching grant lines for you:
 
 ```sh
-blood pkg add github:Kyza/blood-discord-http@<commit hash> --path discord --name discord_http
+blood pkg add github:Kyza/blood-discord-http@<commit hash> --path discord --name discord_http \
+  --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 Create `workspace.blood` beside `package.blood`. These 3 grants are for an app with both

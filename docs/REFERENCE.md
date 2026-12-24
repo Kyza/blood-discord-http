@@ -38,7 +38,7 @@ Package {
                 rev: "<commit hash>"
                 path: "discord"
             }
-            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
@@ -48,7 +48,10 @@ Package {
 **Replace `<commit hash>` with a 40-hex commit SHA from
 https://github.com/Kyza/blood-discord-http/commits/trunk so the dependency is locked to that
 commit, then run `blood pkg lock` to pin it in `package.lock`.** `path: "discord"` picks the
-library package inside the repository.
+library package inside the repository. The `.Env` and `.Stdio` capabilities on `discord_http` are
+needed by `Config.from_env` and `discord_http.run`; a remote package's `Dep { caps: [...] }` is the
+capability ceiling, so omitting them gives
+`[check] rejected service_wiring: \`discord_http.Config.from_env\` needs \`std.sys.Env\` (\`.Env\`), which its external package was not granted`.
 
 Blood can also add the dependency and print the matching grant lines for you:
 
