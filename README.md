@@ -58,7 +58,7 @@ Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random,
 https://github.com/Kyza/blood-discord-http/commits/trunk, then run `blood pkg lock`** to pin it in
 `package.lock` (the lock also pins the library's transitive `toml` dependency). `path: "discord"`
 picks the library package inside the repository. `.Env` and `.Stdio` on `discord_http` are needed
-by `Config.from_env` and `discord_http.run`.
+by `Config.from_env` and `discord_http.run`. Requires Blood 0.0.22 or newer.
 
 Blood can also add the dependency and print the matching grant lines for you:
 
