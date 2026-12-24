@@ -760,6 +760,60 @@ pub fn View.flags(v: View) -> u64 {
     }
 }
 
+/// Whether a component type accepts user input (and so has a `disabled` flag).
+pub fn is_interactive_kind(kind: u64) -> bool {
+    kind == ComponentType.code(.Button)
+        || kind == ComponentType.code(.StringSelect)
+        || kind == ComponentType.code(.TextInput)
+        || kind == ComponentType.code(.UserSelect)
+        || kind == ComponentType.code(.RoleSelect)
+        || kind == ComponentType.code(.MentionableSelect)
+        || kind == ComponentType.code(.ChannelSelect)
+        || kind == ComponentType.code(.FileUpload)
+        || kind == ComponentType.code(.RadioGroup)
+        || kind == ComponentType.code(.CheckboxGroup)
+        || kind == ComponentType.code(.Checkbox)
+        || kind == ComponentType.code(.ColorPicker)
+}
+
+/// A copy of `c` with every interactive component disabled, recursively (including Menu Action
+/// Items of an Overflow Menu).
+pub fn disable_interactive_component(move c: Component) -> Component {
+    let kind: u64 = c.kind
+    let children: Vec<Component> = []
+    for child in c.components {
+        children.push(disable_interactive_component(child.clone()))
+    }
+    let accessory: Option<Box<Component>> = match c.accessory {
+        .Some(accessory) => .Some(std.Box.new<Component>(disable_interactive_component(std.Box.get<Component>(accessory)))),
+        .None => .None,
+    }
+    let inner: Option<Box<Component>> = match c.component {
+        .Some(child) => .Some(std.Box.new<Component>(disable_interactive_component(std.Box.get<Component>(child)))),
+        .None => .None,
+    }
+    let groups: Vec<OverflowGroup> = []
+    for group in c.groups {
+        let items: Vec<MenuItem> = []
+        for item in group.components {
+            items.push(MenuItem { disabled: .Some(true), ..item.clone() })
+        }
+        groups.push(OverflowGroup { label: group.label.clone(), components: items })
+    }
+    let disabled: Option<bool> = if is_interactive_kind(kind) { .Some(true) } else { c.disabled }
+    Component { disabled, components: children, accessory, component: inner, groups, ..c }
+}
+
+/// A copy of the view with every interactive component disabled.
+pub fn View.disable_interactive(move v: View) -> View {
+    let View { components, ephemeral } = move v
+    let out: Vec<Component> = []
+    for c in move components {
+        out.push(disable_interactive_component(move c))
+    }
+    View { components: out, ephemeral }
+}
+
 /// Evaluates `build` and appends its components.
 /// shortcut: the runtime owns the memo cache; this builder combinator always evaluates.
 pub fn View.memo<K>(move v: View, key: K, build: () -> Vec<Component>) -> View {

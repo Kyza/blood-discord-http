@@ -25,6 +25,10 @@ pub const MAX_DESCRIPTION: u64 = 100
 pub const MAX_OVERFLOW_ITEMS: u64 = 8
 /// Items in one Collapsible.
 pub const MAX_COLLAPSIBLE_ITEMS: u64 = 10
+/// Options in one application command (and subcommands in a group).
+pub const MAX_COMMAND_OPTIONS: u64 = 25
+/// Choices in one option / autocomplete response.
+pub const MAX_CHOICES: u64 = 25
 
 /// A broken Discord limit or structural rule, with the observed and allowed counts.
 @derive(Copy, std.Eq, std.Show)

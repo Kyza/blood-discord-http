@@ -37,9 +37,18 @@ pub fn Context.from_interaction(i: Interaction) -> Context {
     }
 }
 
-/// The ambient interaction session; a layer holds one request's Context.
+/// The ambient interaction session: `current()` reads this request's Context, and the runtime
+/// `enter`s one for a request and `leave`s it afterwards.
+///
+/// Two layers exist: [[Session.Live]] holds one fixed Context, and [[Session.Jobs]] keeps a
+/// per-job table keyed by `std.tasks.job_id()` so concurrent `PoolTasks` forks each see their
+/// own interaction.
 pub service Session {
     fn current() -> Context
+    /// Sets the current job's Context (a no-op for [[Session.Live]]).
+    fn enter(move ctx: Context)
+    /// Clears the current job's Context (a no-op for [[Session.Live]]).
+    fn leave()
 }
 
 /// The current interaction's Context.
@@ -47,7 +56,42 @@ pub fn context() -> Context needs { Session } {
     Session.current()
 }
 
-/// Holds a Context for one request (`move` constructor param).
+/// Holds a Context for one request (`move` constructor param); `enter` and `leave` are no-ops
+/// because the layer already holds its one Context.
 pub layer Session.Live(move ctx: Context): Session {
     fn current() -> Context { ctx.clone() }
+    fn enter(move c: Context) { let _ = move c }
+    fn leave() {}
+}
+
+/// Per-job session table: a mutex-protected map from `std.tasks.job_id()` to the Context the
+/// runtime entered on that job. `current()` reads the calling job's entry (an empty Context when
+/// none is entered) and `leave()` removes it.
+pub layer Session.Jobs: Session {
+    let table: std.sync.Mutex<std.Map<u64, Context>> =
+        std.sync.Mutex.new<std.Map<u64, Context>>(std.Map.new<u64, Context>())
+
+    fn current() -> Context {
+        let id: u64 = std.tasks.job_id()
+        table.with(|mut t: std.Map<u64, Context>| -> Context {
+            match std.Map.lookup<u64, Context>(t, id) {
+                .Some(c) => c,
+                .None => Context {},
+            }
+        })
+    }
+
+    fn enter(move ctx: Context) {
+        let id: u64 = std.tasks.job_id()
+        table.with(|mut t: std.Map<u64, Context>| -> () {
+            std.Map.insert<u64, Context>(mut t, id, move ctx)
+        })
+    }
+
+    fn leave() {
+        let id: u64 = std.tasks.job_id()
+        table.with(|mut t: std.Map<u64, Context>| -> () {
+            let _ = std.Map.remove<u64, Context>(mut t, id)
+        })
+    }
 }

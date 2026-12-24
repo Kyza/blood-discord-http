@@ -198,3 +198,64 @@ test "Session.Live returns the same context on every call" {
         assert second.kind is .Ping
     }
 }
+
+test "Session.Live enter and leave are no-ops" {
+    let ctx: Context = Context { interaction_id: "42", username: "live" }
+    provide { Session = Session.Live(move ctx) } {
+        assert Session.current().interaction_id == "42"
+        Session.enter(move Context { interaction_id: "99" })
+        assert Session.current().interaction_id == "42"
+        Session.leave()
+        assert Session.current().interaction_id == "42"
+        assert Session.current().username == "live"
+    }
+}
+
+test "Session.Jobs stores replaces and removes the current job's context" {
+    provide { Session = Session.Jobs } {
+        let before: Context = Session.current()
+        assert before.interaction_id == ""
+        Session.enter(move Context { interaction_id: "a", username: "one" })
+        assert Session.current().interaction_id == "a"
+        assert Session.current().username == "one"
+        Session.enter(move Context { interaction_id: "b", username: "two" })
+        assert Session.current().interaction_id == "b"
+        Session.leave()
+        assert Session.current().interaction_id == ""
+        Session.leave()
+        assert Session.current().interaction_id == ""
+    }
+}
+
+test "Session.Jobs isolates concurrent PoolTasks jobs by job id" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Fixed, Session = Session.Jobs } {
+        let results: std.sync.Channel<str> = std.sync.Channel.new<str>(4u64)
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for i in 0u64..4u64 {
+                let t = fork {
+                    let want: str = "job-${i}"
+                    Session.enter(move Context { interaction_id: want.clone(), username: "worker" })
+                    let slept: bool = try {
+                        std.tasks.sleep(std.time.millis(1))?
+                        true
+                    } catch {
+                        std.tasks.Cancelled { .. } => false,
+                    }
+                    let got: Context = Session.current()
+                    let ok: bool = slept && got.interaction_id == want
+                    let text: str = if ok { "ok" } else { "bad:${got.interaction_id}" }
+                    let _ = std.sync.Channel.send<str>(results, move text)
+                    Session.leave()
+                }
+                tasks.push(move t)
+            }
+            Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks, |move t| std.tasks.Task.join_ok<()>(move t))
+        }
+        let out: Vec<str> = std.sync.Channel.into_vec<str>(move results)
+        assert out.len() == 4u64
+        for x in out {
+            assert x == "ok"
+        }
+    }
+}

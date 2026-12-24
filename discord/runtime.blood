@@ -1,0 +1,1009 @@
+/// The reactive runtime behind the generated `{T}.App` layer: request verification, interaction
+/// dispatch, view rendering, state persistence, view diffing and effect application.
+///
+/// The generated code (from `@derive(discord.Commands)`) supplies the typed glue for the user's
+/// service: it dispatches commands, decodes events and calls `view`/`update`. The runtime owns
+/// everything generic: HTTP responses, the `ViewRecord` lifecycle, and the `Update<S>` effects.
+namespace discord
+
+/// The parsed, verified request preamble: the outcome before any session is entered.
+pub enum Preamble {
+    /// The request matched no route (404/405).
+    Unmatched { response: http.Response },
+    /// Missing or invalid `X-Signature-Ed25519` / `X-Signature-Timestamp` -> HTTP 401.
+    InvalidSignature,
+    /// The body is not a valid Interaction JSON object -> HTTP 400.
+    MalformedJson,
+    /// An unknown/future interaction type code -> HTTP 400 (never answered as a PONG).
+    UnknownType,
+    /// A PING interaction -> `{"type":1}`.
+    Ping,
+    /// A verified, decoded interaction of a known type (2..=5).
+    Interaction { interaction: Interaction },
+}
+
+/// What a user `view` call returned.
+pub enum ViewOutcome {
+    Ok { view: View },
+    Failed,
+}
+
+/// What a user `update` call returned.
+pub enum UpdateOutcome<S> {
+    Ok { update: Update<S> },
+    Failed,
+}
+
+/// The outcome of generated command dispatch.
+pub enum CommandResult<S> {
+    Unknown,
+    State { state: S, ephemeral: bool },
+    Update { update: Update<S>, ephemeral: bool },
+    Failed,
+}
+
+/// The outcome of generated autocomplete dispatch.
+pub enum AutocompleteResult {
+    Unknown,
+    Choices { choices: Vec<Choice> },
+    Failed,
+}
+
+/// One leaf field collected from a modal submit: its field name and raw value(s).
+pub struct EventField {
+    pub name: str = ""
+    pub value: str = ""
+    pub values: Vec<str> = []
+    pub has_bool: bool = false
+    pub bool_value: bool = false
+}
+
+/// The interaction payload handed to a generated event decoder.
+pub struct EventInput {
+    pub custom_id: str = ""
+    pub component_type: u64 = 0
+    pub values: Vec<str> = []
+    pub resolved_json: str = ""
+    pub fields: Vec<EventField> = []
+}
+
+/// The loaded view record and decoded state for a component or modal interaction.
+pub enum ViewLoad<S> {
+    Loaded {
+        view_key: str,
+        code: str,
+        record: ViewRecord,
+        state: S,
+        input: EventInput,
+    },
+    Expired,
+    Failed,
+}
+
+/// The state loaded from a stored record.
+priv enum StateLoad<S> {
+    Loaded { record: ViewRecord, state: S },
+    Expired,
+    Failed,
+}
+
+// ── Clock and canned responses ───────────────────────────────────────────────────────────────
+
+/// The monotonic clock in nanoseconds as an i64.
+pub fn now_ns() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.now().to_i64()
+}
+
+/// Ephemeral `config.strings.invalid_view`; logs the refusal to send an invalid view.
+pub fn invalid_view_response(config: Config) -> http.Response needs { std.Log } {
+    std.Log.error("discord: view violates Discord limits; refusing to send it")
+    Reply.ephemeral(config.strings.invalid_view).to_response()
+}
+
+/// Logs each violation at error level.
+pub fn log_violations(violations: Vec<Violation>) needs { std.Log } {
+    for v in violations {
+        std.Log.error("discord: invalid view: ${v.describe()}")
+    }
+}
+
+/// Ephemeral `config.strings.failed`; logs the handler failure.
+pub fn failed_response(config: Config) -> http.Response needs { std.Log } {
+    std.Log.error("discord: handler failed; answering with config.strings.failed")
+    Reply.ephemeral(config.strings.failed).to_response()
+}
+
+/// Ephemeral `config.strings.unknown_command`; logs the unknown command/event.
+pub fn unknown_command_response(config: Config) -> http.Response needs { std.Log } {
+    std.Log.warn("discord: unknown command, autocomplete or event code")
+    Reply.ephemeral(config.strings.unknown_command).to_response()
+}
+
+/// Ephemeral `config.strings.expired`; logs the missing/expired state.
+pub fn expired_response(config: Config) -> http.Response needs { std.Log } {
+    std.Log.warn("discord: view state missing or expired")
+    Reply.ephemeral(config.strings.expired).to_response()
+}
+
+// ── Request preamble ────────────────────────────────────────────────────────────────────────
+
+/// Verifies the request signature and decodes the interaction. Never answers an unknown
+/// interaction type as a PING: `Ping` is only returned for the raw `type == 1`.
+pub fn preamble(req: http.Request, config: Config) -> Preamble {
+    if http.unmatched_response(req) is .Some(response) {
+        return Preamble.Unmatched { response }
+    }
+    let body: [u8] = http.Request.body_bytes(req)
+    let signature: Option<str> = http.Request.header(req, "X-Signature-Ed25519")
+    let timestamp: Option<str> = http.Request.header(req, "X-Signature-Timestamp")
+    let verified: bool = match (signature, timestamp) {
+        (.Some(sig), .Some(ts)) => config.public_key.verify(sig, ts, body),
+        _ => false,
+    }
+    if !verified {
+        return Preamble.InvalidSignature
+    }
+    let interaction: Interaction = try {
+        std.json.decode_bytes<Interaction>(body)?
+    } catch {
+        std.json.Bad { .. } => return Preamble.MalformedJson
+    }
+    if interaction.kind == 1u64 {
+        return Preamble.Ping
+    }
+    if interaction.kind < 2u64 || interaction.kind > 5u64 {
+        return Preamble.UnknownType
+    }
+    Preamble.Interaction { interaction }
+}
+
+// ── Session enter/leave ─────────────────────────────────────────────────────────────────────
+
+/// Enters `interaction`'s context into the ambient `Session`.
+pub fn enter_context(interaction: Interaction) needs { Session } {
+    Session.enter(Context.from_interaction(interaction))
+}
+
+/// Leaves the ambient `Session` context (used with `defer`).
+pub fn leave_context() needs { Session } {
+    Session.leave()
+}
+
+// ── Custom id / event helpers ──────────────────────────────────────────────────────────────
+
+/// Splits `"{view_key}:{event_code}"` at its first `:`: `(view_key, code)`. Without a `:` the
+/// whole id is the view key and the code is empty.
+pub fn split_custom_id(custom_id: str) -> (str, str) {
+    try {
+        let at: u64 = custom_id.find(":")?
+        (custom_id[0..at].clone(), custom_id[at + 1u64..].clone())
+    } catch {
+        std.NotFound { .. } => (custom_id.clone(), ""),
+    }
+}
+
+/// Strips `prefix` from a custom id when present.
+pub fn strip_prefix_text(custom_id: str, prefix: str) -> str {
+    if prefix.len > 0u64 && custom_id.starts_with(prefix) {
+        custom_id[prefix.len..].clone()
+    } else {
+        custom_id.clone()
+    }
+}
+
+/// The JSON text of an interaction `resolved` value, or `""` when absent.
+pub fn resolved_json_of(resolved: Option<std.json.Value>) -> str {
+    match resolved {
+        .Some(value) => value.encode(),
+        .None => "",
+    }
+}
+
+/// Collects the leaf fields of modal submit `components` JSON, naming each by its `custom_id`
+/// with the `"{view_key}:"` prefix removed.
+pub fn collect_modal_fields(components: Vec<std.json.Value>, view_key: str) -> Vec<EventField> {
+    let out: Vec<EventField> = []
+    let prefix: str = "${view_key}:"
+    for c in components {
+        collect_modal_field(c, prefix, mut out)
+    }
+    out
+}
+
+priv fn collect_modal_field(c: std.json.Value, prefix: str, mut out: Vec<EventField>) {
+    match c.get_view("custom_id") {
+        .Some(cid_view) => match cid_view.clone() {
+            .Str { value } => {
+                let raw_id: str = value.clone()
+                let name: str = strip_prefix_text(raw_id, prefix)
+                let field: EventField = EventField { name: name.clone() }
+                match c.get_view("value") {
+                    .Some(vref) => match vref.clone() {
+                        .Str { value } => { field.value = value.clone() }
+                        .Bool { value } => {
+                            field.has_bool = true
+                            field.bool_value = value
+                        }
+                        .Number { value } => { field.value = value.text.clone() }
+                        _ => (),
+                    },
+                    .None => (),
+                }
+                match c.get_view("values") {
+                    .Some(vsref) => match vsref.clone() {
+                        .List { items } => {
+                            for i in 0..items.len() {
+                                match items[i] {
+                                    .Str { value } => field.values.push(value.clone()),
+                                    _ => (),
+                                }
+                            }
+                        }
+                        _ => (),
+                    },
+                    .None => (),
+                }
+                out.push(field)
+                return
+            }
+            _ => (),
+        },
+        .None => (),
+    }
+    match c.get_view("component") {
+        .Some(child) => collect_modal_field(child, prefix, mut out),
+        .None => (),
+    }
+    match c.get_view("components") {
+        .Some(children_ref) => match children_ref.clone() {
+            .List { items } => {
+                for i in 0..items.len() {
+                    collect_modal_field(items[i], prefix, mut out)
+                }
+            }
+            _ => (),
+        },
+        .None => (),
+    }
+}
+
+// ── Event input helpers ────────────────────────────────────────────────────────────────────
+
+/// The modal/select field named `name`, if present.
+pub fn event_field(input: EventInput, name: str) -> Option<EventField> {
+    for f in input.fields {
+        if f.name == name {
+            return .Some(f.clone())
+        }
+    }
+    .None
+}
+
+/// A string field: the named modal field's value, else the first select value, else `""`.
+pub fn event_field_str(input: EventInput, name: str) -> str {
+    match event_field(input, name) {
+        .Some(f) => f.value.clone(),
+        .None => if input.values.len() != 0u64 { input.values[0].clone() } else { "" },
+    }
+}
+
+/// An integer field: the named modal field's text parsed as i64 (0 when absent or invalid), else
+/// the first select value parsed as i64.
+pub fn event_field_i64(input: EventInput, name: str) -> i64 {
+    let text: str = match event_field(input, name) {
+        .Some(f) => f.value.clone(),
+        .None => if input.values.len() != 0u64 { input.values[0].clone() } else { "0" },
+    }
+    try {
+        std.text.parse_i64(text)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0i64,
+    }
+}
+
+/// A boolean field: the named modal field's boolean value, else its text parsed as bool.
+pub fn event_field_bool(input: EventInput, name: str) -> bool {
+    match event_field(input, name) {
+        .Some(f) => if f.has_bool { f.bool_value } else { parse_bool_or_false(f.value) },
+        .None => false,
+    }
+}
+
+/// A list field: the named modal field's values (or its single value), else the select values.
+pub fn event_field_values(input: EventInput, name: str) -> Vec<str> {
+    match event_field(input, name) {
+        .Some(f) => {
+            if f.values.len() != 0u64 {
+                f.values.clone()
+            } else if f.value.len() != 0u64 {
+                [f.value.clone()]
+            } else {
+                []
+            }
+        }
+        .None => input.values.clone(),
+    }
+}
+
+/// The raw escape-hatch event payload.
+pub fn raw_event(input: EventInput) -> RawEvent {
+    RawEvent {
+        custom_id: input.custom_id.clone(),
+        component_type: input.component_type,
+        values: input.values.clone(),
+        resolved_json: input.resolved_json.clone(),
+    }
+}
+
+// ── Command option decoding ────────────────────────────────────────────────────────────────
+
+/// Normalized command kind: 1 (chat input, the default), 2 (user), 3 (message).
+pub fn command_kind(data: CommandData) -> u64 {
+    if data.kind == 2u64 {
+        2u64
+    } else if data.kind == 3u64 {
+        3u64
+    } else {
+        1u64
+    }
+}
+
+/// The dispatch key for a command interaction: `"{kind}:{name}"`, or
+/// `"{kind}:{group}/{subcommand}"` when the invoked command is a subcommand of a group.
+pub fn command_key(data: CommandData) -> str {
+    let kind: u64 = command_kind(data)
+    if kind == 1u64 && data.options.len() == 1u64 {
+        let first: CommandOption = data.options[0].clone()
+        if first.kind == 1u64 {
+            return "${kind}:${data.name}/${first.name}"
+        }
+    }
+    "${kind}:${data.name}"
+}
+
+/// The dispatch key for an autocomplete interaction: `"{top command}:{option path}"` where the
+/// option path is the `/`-joined names from the first subcommand down to the focused option.
+pub fn autocomplete_key(data: CommandData) -> str {
+    let path: Vec<str> = []
+    let _ = focused_option_path(data.options, "", mut path)
+    let suffix: str = if path.len() != 0u64 { path[0].clone() } else { "" }
+    "${data.name}:${suffix}"
+}
+
+/// The partial text of the focused option.
+pub fn command_focused_text(data: CommandData) -> str {
+    match focused_option(data.options) {
+        .Some(o) => match o.value.clone() {
+            .Some(value) => match value {
+                .Str { value } => value.clone(),
+                .Number { value } => value.text.clone(),
+                .Bool { value } => if value { "true" } else { "false" },
+                _ => "",
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+/// The focused option (depth-first through nested subcommand options), if any.
+pub fn focused_option(options: Vec<CommandOption>) -> Option<CommandOption> {
+    for o in options {
+        if o.focused {
+            return .Some(o.clone())
+        }
+        if o.options.len() != 0u64 {
+            match focused_option(o.options) {
+                .Some(f) => return .Some(f),
+                .None => (),
+            }
+        }
+    }
+    .None
+}
+
+/// Appends the `/`-joined option path to the focused option; returns whether one was found.
+priv fn focused_option_path(options: Vec<CommandOption>, prefix: str, mut out: Vec<str>) -> bool {
+    for o in options {
+        let path: str = if prefix == "" { o.name.clone() } else { "${prefix}/${o.name}" }
+        if o.focused {
+            out.push(path)
+            return true
+        }
+        if o.options.len() != 0u64 {
+            if focused_option_path(o.options, path, mut out) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The options of the subcommand named `name` inside `options`, or an empty list.
+pub fn subcommand_options(options: Vec<CommandOption>, name: str) -> Vec<CommandOption> {
+    for o in options {
+        if o.name == name {
+            return o.options.clone()
+        }
+    }
+    []
+}
+
+/// The raw JSON value of the first option named `name`.
+pub fn find_option(options: Vec<CommandOption>, name: str) -> Option<std.json.Value> {
+    for o in options {
+        if o.name == name {
+            return o.value.clone()
+        }
+    }
+    .None
+}
+
+/// The option named `name` rendered as text (strings as-is, numbers as their text, booleans as
+/// `"true"`/`"false"`).
+pub fn option_str(options: Vec<CommandOption>, name: str) -> Option<str> {
+    match find_option(options, name) {
+        .Some(value) => match value {
+            .Str { value } => .Some(value.clone()),
+            .Number { value } => .Some(value.text.clone()),
+            .Bool { value } => .Some(if value { "true" } else { "false" }),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// The option named `name` as an i64.
+pub fn option_i64(options: Vec<CommandOption>, name: str) -> Option<i64> {
+    match option_str(options, name) {
+        .Some(text) => try {
+            .Some(std.text.parse_i64(text)?)
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// The option named `name` as an f64.
+pub fn option_f64(options: Vec<CommandOption>, name: str) -> Option<f64> {
+    match option_str(options, name) {
+        .Some(text) => try {
+            .Some(std.num.parse_f64(text)?)
+        } catch {
+            std.Malformed { .. } => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// The option named `name` as a bool.
+pub fn option_bool(options: Vec<CommandOption>, name: str) -> Option<bool> {
+    match find_option(options, name) {
+        .Some(value) => match value {
+            .Bool { value } => .Some(value),
+            .Str { value } => parse_bool(value),
+            .Number { value } => .Some(value.text == "1" || value.text == "true"),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// The option named `name` as a resolved User (resolved data when present, else id only).
+pub fn option_user(options: Vec<CommandOption>, resolved: Option<std.json.Value>, name: str) -> Option<User> {
+    match option_str(options, name) {
+        .Some(id) => .Some(decode_user(resolved, id)),
+        .None => .None,
+    }
+}
+
+/// The option named `name` as a resolved Channel.
+pub fn option_channel(options: Vec<CommandOption>, resolved: Option<std.json.Value>, name: str) -> Option<Channel> {
+    match option_str(options, name) {
+        .Some(id) => .Some(decode_channel(resolved, id)),
+        .None => .None,
+    }
+}
+
+/// The option named `name` as a resolved Role.
+pub fn option_role(options: Vec<CommandOption>, resolved: Option<std.json.Value>, name: str) -> Option<Role> {
+    match option_str(options, name) {
+        .Some(id) => .Some(decode_role(resolved, id)),
+        .None => .None,
+    }
+}
+
+/// The option named `name` as a Mentionable.
+pub fn option_mentionable(options: Vec<CommandOption>, resolved: Option<std.json.Value>, name: str) -> Option<Mentionable> {
+    match option_str(options, name) {
+        .Some(id) => .Some(Mentionable { id }),
+        .None => .None,
+    }
+}
+
+/// The option named `name` as a resolved Attachment.
+pub fn option_attachment(options: Vec<CommandOption>, resolved: Option<std.json.Value>, name: str) -> Option<Attachment> {
+    match option_str(options, name) {
+        .Some(id) => .Some(decode_attachment(resolved, id)),
+        .None => .None,
+    }
+}
+
+/// The user a USER command targets (`target_id` + resolved users).
+pub fn command_target_user(data: CommandData) -> User {
+    let id: str = match data.target_id {
+        .Some(v) => v.clone(),
+        .None => "",
+    }
+    decode_user(data.resolved, id)
+}
+
+/// The message a MESSAGE command targets (`target_id` + resolved messages).
+pub fn command_target_message(data: CommandData) -> Message {
+    let id: str = match data.target_id {
+        .Some(v) => v.clone(),
+        .None => "",
+    }
+    match resolved_lookup(data.resolved, "messages", id) {
+        .Some(value) => try {
+            std.json.decode<Message>(value.encode())?
+        } catch {
+            std.json.Bad { .. } => Message { id: id.clone() },
+        },
+        .None => Message { id: id.clone() },
+    }
+}
+
+// ── Resolved data decoding ────────────────────────────────────────────────────────────────
+
+/// Looks up `bucket[id]` inside a `resolved` JSON object.
+pub fn resolved_lookup(resolved: Option<std.json.Value>, bucket: str, id: str) -> Option<std.json.Value> {
+    match resolved {
+        .Some(value) => match value.get_view(bucket) {
+            .Some(bucket_ref) => match bucket_ref.clone() {
+                .Object { keys, values } => {
+                    for i in 0..keys.len() {
+                        if i < values.len() && keys[i] == id {
+                            return .Some(values[i].clone())
+                        }
+                    }
+                    .None
+                }
+                _ => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// Decodes a User from resolved data, falling back to just its id.
+pub fn decode_user(resolved: Option<std.json.Value>, id: str) -> User {
+    match resolved_lookup(resolved, "users", id) {
+        .Some(value) => try {
+            std.json.decode<User>(value.encode())?
+        } catch {
+            std.json.Bad { .. } => User { id: id.clone() },
+        },
+        .None => User { id: id.clone() },
+    }
+}
+
+/// Decodes a Channel from resolved data, falling back to just its id.
+pub fn decode_channel(resolved: Option<std.json.Value>, id: str) -> Channel {
+    match resolved_lookup(resolved, "channels", id) {
+        .Some(value) => try {
+            std.json.decode<Channel>(value.encode())?
+        } catch {
+            std.json.Bad { .. } => Channel { id: id.clone() },
+        },
+        .None => Channel { id: id.clone() },
+    }
+}
+
+/// Decodes a Role from resolved data, falling back to just its id.
+pub fn decode_role(resolved: Option<std.json.Value>, id: str) -> Role {
+    match resolved_lookup(resolved, "roles", id) {
+        .Some(value) => try {
+            std.json.decode<Role>(value.encode())?
+        } catch {
+            std.json.Bad { .. } => Role { id: id.clone() },
+        },
+        .None => Role { id: id.clone() },
+    }
+}
+
+/// Decodes an Attachment from resolved data, falling back to just its id.
+pub fn decode_attachment(resolved: Option<std.json.Value>, id: str) -> Attachment {
+    match resolved_lookup(resolved, "attachments", id) {
+        .Some(value) => try {
+            std.json.decode<Attachment>(value.encode())?
+        } catch {
+            std.json.Bad { .. } => Attachment { id: id.clone() },
+        },
+        .None => Attachment { id: id.clone() },
+    }
+}
+
+// ── State loading ──────────────────────────────────────────────────────────────────────────
+
+/// Decodes stored state JSON into `S`.
+pub fn decode_state<S: std.Json>(state_json: str) -> Option<S> {
+    try {
+        .Some(std.json.decode<S>(state_json)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// Loads and decodes the stored view for `view_key`.
+priv fn load_state<S: std.Json>(view_key: str, now: i64) -> StateLoad<S> needs { Store } {
+    match Store.load_record(view_key, now) {
+        .None => StateLoad.Expired,
+        .Some(record) => match decode_state<S>(record.state_json.clone()) {
+            .Some(state) => StateLoad.Loaded { record, state },
+            .None => StateLoad.Failed,
+        },
+    }
+}
+
+/// Parses a component interaction's custom id and loads its stored state.
+/// shortcut: a missing record and an expired record answer the same `Expired` outcome.
+pub fn load_component<S: std.Json>(interaction: Interaction) -> ViewLoad<S> needs { Store, std.sys.Clock } {
+    match interaction.component_data() {
+        .Some(cd) => {
+            let (view_key, code) = split_custom_id(cd.custom_id)
+            let now: i64 = now_ns()
+            match load_state<S>(view_key.clone(), now) {
+                .Expired => ViewLoad.Expired,
+                .Failed => ViewLoad.Failed,
+                .Loaded { record, state } => {
+                    let input: EventInput = EventInput {
+                        custom_id: cd.custom_id.clone(),
+                        component_type: cd.component_type,
+                        values: cd.values.clone(),
+                        resolved_json: resolved_json_of(cd.resolved),
+                        fields: [],
+                    }
+                    ViewLoad.Loaded { view_key, code, record, state, input }
+                }
+            }
+        }
+        .None => ViewLoad.Failed,
+    }
+}
+
+/// Parses a modal submit's custom id and component fields and loads its stored state.
+pub fn load_modal<S: std.Json>(interaction: Interaction) -> ViewLoad<S> needs { Store, std.sys.Clock } {
+    match interaction.modal_submit_data() {
+        .Some(md) => {
+            let (view_key, code) = split_custom_id(md.custom_id)
+            let now: i64 = now_ns()
+            match load_state<S>(view_key.clone(), now) {
+                .Expired => ViewLoad.Expired,
+                .Failed => ViewLoad.Failed,
+                .Loaded { record, state } => {
+                    let fields: Vec<EventField> = collect_modal_fields(md.components, view_key)
+                    let input: EventInput = EventInput {
+                        custom_id: md.custom_id.clone(),
+                        component_type: 0u64,
+                        values: [],
+                        resolved_json: resolved_json_of(md.resolved),
+                        fields,
+                    }
+                    ViewLoad.Loaded { view_key, code, record, state, input }
+                }
+            }
+        }
+        .None => ViewLoad.Failed,
+    }
+}
+
+// ── Record helpers ────────────────────────────────────────────────────────────────────────
+
+/// Saves `state` into the stored record (creating one when `record` is `None`), keeping the last
+/// rendered JSON. Used by effects that change state without re-rendering (`Reply`, `Followup`,
+/// `OpenModal`).
+pub fn save_state<S: std.Json>(
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    state: S,
+) needs { Store, std.sys.Clock } {
+    let now: i64 = now_ns()
+    let state_json: str = std.json.encode<S>(state)
+    match record {
+        .Some(rec) => {
+            let touched: ViewRecord = rec.touch(now, config.view_ttl_ns)
+            let saved: ViewRecord = touched
+            saved.state_json = state_json
+            Store.save_record(saved.view_key, saved, now, config.view_ttl_ns)
+        }
+        .None => {
+            let view_key: str = interaction.id.clone()
+            let rec: ViewRecord = ViewRecord.new(view_key, state_json, now, config.view_ttl_ns)
+            let saved: ViewRecord = rec
+            saved.channel_id = interaction_channel_id(interaction)
+            Store.save_record(view_key, saved, now, config.view_ttl_ns)
+        }
+    }
+}
+
+/// The interaction's channel id, or `""` when absent.
+pub fn interaction_channel_id(interaction: Interaction) -> str {
+    match interaction.channel_id {
+        .Some(id) => id.clone(),
+        .None => "",
+    }
+}
+
+/// The interaction's message id, or `""` when absent.
+pub fn interaction_message_id(interaction: Interaction) -> str {
+    match interaction.message {
+        .Some(m) => m.id.clone(),
+        .None => "",
+    }
+}
+
+/// Whether the interaction's message is ephemeral.
+pub fn interaction_is_ephemeral(interaction: Interaction) -> bool {
+    match interaction.message {
+        .Some(m) => (m.flags & FLAG_EPHEMERAL) != 0u64,
+        .None => false,
+    }
+}
+
+/// Whether the interaction came from a message (a component or a component-opened modal).
+pub fn interaction_from_message(interaction: Interaction) -> bool {
+    interaction.message is .Some(_)
+}
+
+// ── Effects ────────────────────────────────────────────────────────────────────────────────
+
+/// Renders the initial type 4 reply for a command: validates, saves a fresh record with
+/// `state_json` and `rendered_json`, and responds with the components and flags.
+/// `ephemeral` is the command's `ephemeral` attribute.
+pub fn initial_response<S: std.Json>(
+    interaction: Interaction,
+    config: Config,
+    state: S,
+    view_outcome: ViewOutcome,
+    ephemeral: bool,
+) -> http.Response needs { Store, std.sys.Clock, std.Log } {
+    match view_outcome {
+        .Failed => failed_response(config),
+        .Ok { view } => {
+            let v: View = if ephemeral { view.clone().ephemeral(true) } else { view.clone() }
+            let view_key: str = interaction.id.clone()
+            let violations: Vec<Violation> = v.validate(view_key)
+            if violations.len() != 0u64 {
+                log_violations(violations)
+                return invalid_view_response(config)
+            }
+            let now: i64 = now_ns()
+            let rendered: str = v.components_json(view_key)
+            let state_json: str = std.json.encode<S>(state)
+            let record: ViewRecord = ViewRecord {
+                view_key: view_key.clone(),
+                state_json,
+                rendered_json: rendered,
+                memo_json: "",
+                created_ns: now,
+                updated_ns: now,
+                expires_at_ns: view_expiry_ns(now, config.view_ttl_ns),
+                message_id: "",
+                channel_id: interaction_channel_id(interaction),
+                closed: false,
+            }
+            Store.save_record(view_key, record, now, config.view_ttl_ns)
+            view_reply(v, view_key).to_response()
+        }
+    }
+}
+
+/// Applies `Update.Render`: re-renders from `state`; on an existing message answers type 7 only
+/// when the rendered components changed and type 6 otherwise; saves the record either way.
+pub fn apply_render<S: std.Json>(
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    state: S,
+    view_outcome: ViewOutcome,
+    ephemeral: bool,
+) -> http.Response needs { Store, std.sys.Clock, std.Log } {
+    match view_outcome {
+        .Failed => failed_response(config),
+        .Ok { view } => {
+            let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
+            let v: View = if make_ephemeral { view.clone().ephemeral(true) } else { view.clone() }
+            match record {
+                .None => initial_response<S>(interaction, config, state, ViewOutcome.Ok { view: v }, false),
+                .Some(rec) => {
+                    let view_key: str = rec.view_key.clone()
+                    let violations: Vec<Violation> = v.validate(view_key)
+                    if violations.len() != 0u64 {
+                        log_violations(violations)
+                        return invalid_view_response(config)
+                    }
+                    let now: i64 = now_ns()
+                    let rendered: str = v.components_json(view_key)
+                    let changed: bool = rendered != rec.rendered_json
+                    let touched: ViewRecord = rec.touch(now, config.view_ttl_ns)
+                    let saved: ViewRecord = touched
+                    saved.state_json = std.json.encode<S>(state)
+                    saved.rendered_json = rendered.clone()
+                    if saved.channel_id == "" {
+                        saved.channel_id = interaction_channel_id(interaction)
+                    }
+                    if saved.message_id == "" {
+                        saved.message_id = interaction_message_id(interaction)
+                    }
+                    Store.save_record(view_key, saved, now, config.view_ttl_ns)
+                    if !interaction_from_message(interaction) {
+                        view_reply(v, view_key).to_response()
+                    } else if changed {
+                        view_update(v, view_key).to_response()
+                    } else {
+                        Reply.defer_update().to_response()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Applies `Update.Deactivate`: re-renders with every interactive component disabled and drops
+/// the stored state.
+pub fn apply_deactivate<S: std.Json>(
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    state: S,
+    view_outcome: ViewOutcome,
+    ephemeral: bool,
+) -> http.Response needs { Store, std.Log } {
+    let _ = state
+    match view_outcome {
+        .Failed => failed_response(config),
+        .Ok { view } => {
+            let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
+            let disabled_view: View = view.clone().disable_interactive()
+            let v: View = if make_ephemeral { disabled_view.ephemeral(true) } else { disabled_view }
+            match record {
+                .None => {
+                    let view_key: str = interaction.id.clone()
+                    let violations: Vec<Violation> = v.validate(view_key)
+                    if violations.len() != 0u64 {
+                        return invalid_view_response(config)
+                    }
+                    view_reply(v, view_key).to_response()
+                }
+                .Some(rec) => {
+                    let view_key: str = rec.view_key.clone()
+                    let violations: Vec<Violation> = v.validate(view_key)
+                    if violations.len() != 0u64 {
+                        log_violations(violations)
+                        return invalid_view_response(config)
+                    }
+                    let rendered: str = v.components_json(view_key)
+                    let changed: bool = rendered != rec.rendered_json
+                    Store.delete_record(view_key)
+                    if !interaction_from_message(interaction) {
+                        view_reply(v, view_key).to_response()
+                    } else if changed {
+                        view_update(v, view_key).to_response()
+                    } else {
+                        Reply.defer_update().to_response()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Applies `Update.OpenModal`: validates the modal, saves state, answers type 9.
+pub fn apply_modal<S: std.Json>(
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    state: S,
+    modal: Modal,
+) -> http.Response needs { Store, std.sys.Clock, std.Log } {
+    let view_key: str = match record {
+        .Some(rec) => rec.view_key.clone(),
+        .None => interaction.id.clone(),
+    }
+    let violations: Vec<Violation> = modal.validate(view_key)
+    if violations.len() != 0u64 {
+        log_violations(violations)
+        return invalid_view_response(config)
+    }
+    let now: i64 = now_ns()
+    let state_json: str = std.json.encode<S>(state)
+    let base: ViewRecord = match record {
+        .Some(rec) => rec,
+        .None => ViewRecord.new(view_key, "", now, config.view_ttl_ns),
+    }
+    let saved: ViewRecord = base.touch(now, config.view_ttl_ns)
+    saved.state_json = state_json
+    if saved.channel_id == "" {
+        saved.channel_id = interaction_channel_id(interaction)
+    }
+    Store.save_record(view_key, saved, now, config.view_ttl_ns)
+    Reply.for_modal(modal, view_key).to_response()
+}
+
+/// Applies `Update.Reply`: saves state and answers with `reply` (type 4).
+pub fn apply_reply<S: std.Json>(
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    state: S,
+    reply: Reply,
+) -> http.Response needs { Store, std.sys.Clock } {
+    save_state<S>(interaction, config, record, state)
+    reply.to_response()
+}
+
+/// Applies `Update.Followup`: saves state, sends `reply` as a followup through the interaction
+/// token (`discord.Rest`), then answers type 6 for a component/modal or type 5 for a command.
+/// A failed REST send answers ephemeral `config.strings.failed`.
+pub fn apply_followup<S: std.Json>(
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    state: S,
+    reply: Reply,
+    ephemeral: bool,
+) -> http.Response needs { Store, Rest, std.sys.Clock, std.Log } {
+    save_state<S>(interaction, config, record, state)
+    let payload: str = Reply.message_payload_json(reply)
+    let ok: bool = Rest.followup(config.application_id, interaction.token, payload)
+    if !ok {
+        return failed_response(config)
+    }
+    if interaction_from_message(interaction) {
+        Reply.defer_update().to_response()
+    } else {
+        Reply.defer_message(ephemeral).to_response()
+    }
+}
+
+// ── Autocomplete ──────────────────────────────────────────────────────────────────────────
+
+/// Builds the type 8 autocomplete response, capping choices at [[MAX_CHOICES]].
+pub fn autocomplete_response(result: AutocompleteResult, config: Config) -> http.Response needs { std.Log } {
+    match result {
+        .Unknown => unknown_command_response(config),
+        .Failed => failed_response(config),
+        .Choices { choices } => {
+            let capped: Vec<Choice> = []
+            for i in 0..choices.len() {
+                if i >= MAX_CHOICES {
+                    break
+                }
+                capped.push(choices[i].clone())
+            }
+            Reply.autocomplete(capped).to_response()
+        }
+    }
+}
+
+// ── Small text helpers ─────────────────────────────────────────────────────────────────────
+
+/// Parses `"true"` / `"1"` as true, `"false"` / `"0"` as false, anything else `None`.
+pub fn parse_bool(text: str) -> Option<bool> {
+    if text == "true" || text == "1" {
+        .Some(true)
+    } else if text == "false" || text == "0" {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+/// `parse_bool` with a `false` fallback.
+priv fn parse_bool_or_false(text: str) -> bool {
+    parse_bool(text) ?? false
+}

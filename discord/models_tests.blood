@@ -593,3 +593,29 @@ test "malformed interaction JSON is refused as std.json.Bad" {
     }
     assert refused
 }
+
+test "Interaction.kind_opt returns None for an unknown interaction type" {
+    let inter: Interaction = Interaction { id: "1", kind: 99u64 }
+    assert inter.kind_opt() is .None
+    assert inter.kind() is .Ping
+    let ping: Interaction = Interaction { id: "2", kind: 1u64 }
+    assert ping.kind_opt() == Option<InteractionType>.Some(.Ping)
+}
+
+test "resolved option objects decode into Channel, Role, Attachment and Mentionable" {
+    let channel: Channel = std.json.decode<Channel>("{\"id\":\"c1\",\"name\":\"general\",\"type\":0}")?
+    assert channel.id == "c1"
+    assert channel.name == "general"
+    assert channel.kind == 0u64
+    let role: Role = std.json.decode<Role>("{\"id\":\"r1\",\"name\":\"admin\"}")?
+    assert role.id == "r1"
+    assert role.name == "admin"
+    let file: Attachment = std.json.decode<Attachment>("{\"id\":\"f1\",\"filename\":\"a.txt\",\"url\":\"https://x/a\",\"content_type\":\"text/plain\"}")?
+    assert file.id == "f1"
+    assert file.filename == "a.txt"
+    assert file.url == "https://x/a"
+    assert file.content_type == "text/plain"
+    let mention: Mentionable = Mentionable { id: "m1" }
+    assert mention.id == "m1"
+    assert std.json.encode<Mentionable>(mention) == "{\"id\":\"m1\"}"
+}

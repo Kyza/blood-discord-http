@@ -1,0 +1,68 @@
+/// Outbound Discord REST calls for interaction followups and original-response edits.
+namespace discord
+
+/// The Discord API base URL.
+pub const REST_BASE: str = "https://discord.com/api/v10"
+
+/// The Discord REST calls the reactive runtime needs. `Rest.Http` implements them over
+/// `http.Client`; tests provide `discord.Rest = discord.Rest.Http` with `http.Client.Stub`.
+pub service Rest {
+    /// PATCH `/webhooks/{application_id}/{token}/messages/@original` with `payload_json`.
+    fn edit_original(application_id: str, token: str, payload_json: str) -> bool
+    /// POST `/webhooks/{application_id}/{token}` with `payload_json` (a followup message).
+    fn followup(application_id: str, token: str, payload_json: str) -> bool
+    /// DELETE `/webhooks/{application_id}/{token}/messages/@original`.
+    fn delete_original(application_id: str, token: str) -> bool
+}
+
+/// The interaction webhook URL: `https://discord.com/api/v10/webhooks/{application_id}/{token}`.
+pub fn rest_webhook_url(application_id: str, token: str) -> str {
+    "${REST_BASE}/webhooks/${application_id}/${token}"
+}
+
+/// The interaction webhook URL for the original response:
+/// `.../webhooks/{application_id}/{token}/messages/@original`.
+pub fn rest_original_url(application_id: str, token: str) -> str {
+    "${rest_webhook_url(application_id, token)}/messages/@original"
+}
+
+/// Whether a response status is a 2xx success.
+priv fn rest_ok(status: u16) -> bool {
+    status >= 200u16 && status < 300u16
+}
+
+/// `Rest` over `http.Client`, using Discord's interaction webhook endpoints. A transport or
+/// non-2xx failure answers `false` (the caller logs/handles it).
+pub layer Rest.Http: Rest needs { http.Client } {
+    fn edit_original(application_id: str, token: str, payload_json: str) -> bool {
+        let req: http.ClientRequest = http.ClientRequest.patch(rest_original_url(application_id, token))
+            .with_json_body(payload_json)
+        try {
+            let resp: http.ClientResponse = http.Client.execute(req)?
+            rest_ok(resp.status)
+        } catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => false,
+        }
+    }
+
+    fn followup(application_id: str, token: str, payload_json: str) -> bool {
+        let req: http.ClientRequest = http.ClientRequest.post(rest_webhook_url(application_id, token))
+            .with_json_body(payload_json)
+        try {
+            let resp: http.ClientResponse = http.Client.execute(req)?
+            rest_ok(resp.status)
+        } catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => false,
+        }
+    }
+
+    fn delete_original(application_id: str, token: str) -> bool {
+        let req: http.ClientRequest = http.ClientRequest.delete(rest_original_url(application_id, token))
+        try {
+            let resp: http.ClientResponse = http.Client.execute(req)?
+            rest_ok(resp.status)
+        } catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => false,
+        }
+    }
+}

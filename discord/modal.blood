@@ -187,3 +187,143 @@ pub fn Component.checked(move c: Component) -> Component {
 pub fn Component.with_default_color(move c: Component, color: u64) -> Component {
     Component { default_color: .Some(color), ..c }
 }
+
+// ── Field-named modal inputs ──────────────────────────────────────────────────────────────
+//
+// A modal submit carries each input's `custom_id` and its value(s). Field-named inputs use the
+// field name as their event code, so they emit `custom_id = "{view_key}:{field}"` and the
+// runtime matches modal values to the event variant's fields by name.
+
+/// Text Input (type 4, Short) bound to the event field `field`.
+pub fn text_input_field(field: str, placeholder: str) -> Component {
+    Component {
+        kind: ComponentType.code(.TextInput),
+        event: .Some(field.clone()),
+        placeholder: optional_text(placeholder),
+        style: .Some(TextInputStyle.code(.Short)),
+    }
+}
+
+/// Text Input (type 4, Paragraph) bound to the event field `field`.
+pub fn text_input_paragraph_field(field: str, placeholder: str) -> Component {
+    Component {
+        kind: ComponentType.code(.TextInput),
+        event: .Some(field.clone()),
+        placeholder: optional_text(placeholder),
+        style: .Some(TextInputStyle.code(.Paragraph)),
+    }
+}
+
+/// String Select (type 3) bound to the event field `field`.
+pub fn string_select_field(field: str, placeholder: str, move options: Vec<SelectOption>) -> Component {
+    Component {
+        kind: ComponentType.code(.StringSelect),
+        event: .Some(field.clone()),
+        placeholder: optional_text(placeholder),
+        options,
+    }
+}
+
+/// User Select (type 5) bound to the event field `field`.
+pub fn user_select_field(field: str, placeholder: str) -> Component {
+    Component {
+        kind: ComponentType.code(.UserSelect),
+        event: .Some(field.clone()),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+/// Role Select (type 6) bound to the event field `field`.
+pub fn role_select_field(field: str, placeholder: str) -> Component {
+    Component {
+        kind: ComponentType.code(.RoleSelect),
+        event: .Some(field.clone()),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+/// Mentionable Select (type 7) bound to the event field `field`.
+pub fn mentionable_select_field(field: str, placeholder: str) -> Component {
+    Component {
+        kind: ComponentType.code(.MentionableSelect),
+        event: .Some(field.clone()),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+/// Channel Select (type 8) bound to the event field `field`.
+pub fn channel_select_field(field: str, placeholder: str) -> Component {
+    Component {
+        kind: ComponentType.code(.ChannelSelect),
+        event: .Some(field.clone()),
+        placeholder: optional_text(placeholder),
+    }
+}
+
+/// File Upload (type 19) bound to the event field `field`.
+pub fn file_upload_field(field: str) -> Component {
+    Component {
+        kind: ComponentType.code(.FileUpload),
+        event: .Some(field.clone()),
+    }
+}
+
+/// Radio Group (type 21) bound to the event field `field`.
+pub fn radio_group_field(field: str, move options: Vec<SelectOption>) -> Component {
+    Component {
+        kind: ComponentType.code(.RadioGroup),
+        event: .Some(field.clone()),
+        options,
+    }
+}
+
+/// Checkbox Group (type 22) bound to the event field `field`.
+pub fn checkbox_group_field(field: str, move options: Vec<SelectOption>) -> Component {
+    Component {
+        kind: ComponentType.code(.CheckboxGroup),
+        event: .Some(field.clone()),
+        options,
+    }
+}
+
+/// Checkbox (type 23) bound to the event field `field`.
+pub fn checkbox_field(field: str) -> Component {
+    Component {
+        kind: ComponentType.code(.Checkbox),
+        event: .Some(field.clone()),
+    }
+}
+
+/// Color Picker (type 28) bound to the event field `field`.
+pub fn color_picker_field(field: str) -> Component {
+    Component {
+        kind: ComponentType.code(.ColorPicker),
+        event: .Some(field.clone()),
+    }
+}
+
+/// The modal's components as JSON values, resolved under `view_key`.
+pub fn Modal.components_values(m: Modal, view_key: str) -> Vec<std.json.Value> {
+    let children: Vec<str> = []
+    for c in m.components {
+        children.push(Component.to_json(c, view_key))
+    }
+    let text: str = json_array(children)
+    try {
+        std.json.decode<Vec<std.json.Value>>(text)?
+    } catch {
+        std.json.Bad { .. } => [],
+    }
+}
+
+/// The type 9 interaction response for this modal under `view_key`.
+pub fn Reply.for_modal(m: Modal, view_key: str) -> Reply {
+    Reply {
+        kind: .Modal,
+        data: .Some(.Modal(ModalData {
+            custom_id: m.custom_id(view_key),
+            title: m.title.clone(),
+            components: m.components_values(view_key),
+        })),
+    }
+}

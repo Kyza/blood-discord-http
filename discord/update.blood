@@ -1,0 +1,41 @@
+/// Effects a user `update` (or command) returns: what the runtime should do with the next state.
+namespace discord
+
+/// What a handler wants the runtime to do next. `Render` re-renders the view from `state`;
+/// `OpenModal` answers with a modal; `Reply` sends a new message; `Followup` sends a followup
+/// through the interaction token; `Deactivate` re-renders with every interactive component
+/// disabled and drops the stored state.
+///
+/// Not `Copy`: `Modal` and `Reply` are affine, so `Update<S>` is affine for every `S`.
+pub enum Update<S> {
+    Render { state: S },
+    OpenModal { state: S, modal: Modal },
+    Reply { state: S, reply: Reply },
+    Followup { state: S, reply: Reply },
+    Deactivate { state: S },
+}
+
+/// Re-renders the view from `state`.
+pub fn Update.render<S>(move state: S) -> Update<S> {
+    Update.Render { state }
+}
+
+/// Answers with `modal`.
+pub fn Update.open_modal<S>(move state: S, move modal: Modal) -> Update<S> {
+    Update.OpenModal { state, modal }
+}
+
+/// Sends `reply` as a new message.
+pub fn Update.reply<S>(move state: S, move reply: Reply) -> Update<S> {
+    Update.Reply { state, reply }
+}
+
+/// Sends `reply` as a followup through the interaction token.
+pub fn Update.followup<S>(move state: S, move reply: Reply) -> Update<S> {
+    Update.Followup { state, reply }
+}
+
+/// Re-renders with every interactive component disabled and drops the stored state.
+pub fn Update.deactivate<S>(move state: S) -> Update<S> {
+    Update.Deactivate { state }
+}

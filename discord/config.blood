@@ -1,0 +1,46 @@
+/// Runtime configuration and library-generated strings.
+namespace discord
+
+/// Every string the library generates, default English, overridable (for a localization library
+/// or custom copy).
+pub struct Strings {
+    /// Answer to a click on a view whose state is missing or expired.
+    pub expired: str = "This interaction expired."
+    /// Answer when a user handler (command/update/autocomplete) fails.
+    pub failed: str = "Something went wrong."
+    /// Answer when a command, autocomplete or event code matches nothing.
+    pub unknown_command: str = "Unknown command."
+    /// Answer when the rendered view violates a Discord limit; the invalid view is never sent.
+    pub invalid_view: str = "This view could not be rendered."
+}
+
+/// Configuration of the generated `{T}.App` layer.
+pub struct Config {
+    /// The application's Ed25519 public key, used to verify interaction signatures.
+    pub public_key: PublicKey,
+    /// The application's snowflake id (used by the REST helpers).
+    pub application_id: str = ""
+    /// The bot token for bot-authenticated REST calls.
+    pub bot_token: str = ""
+    /// The HTTP path the interactions endpoint is mounted on.
+    pub endpoint_path: str = "/"
+    /// Idle TTL of a stored view in nanoseconds (`0` = never expires).
+    pub view_ttl_ns: u64 = DEFAULT_TTL_NS
+    /// Library-generated strings.
+    pub strings: Strings = Strings {}
+}
+
+/// Builds a Config from a hex-encoded Ed25519 public key.
+pub fn Config.from_hex(public_key_hex: str) -> Config fails { std.Malformed } {
+    Config { public_key: PublicKey.from_hex(public_key_hex)? }
+}
+
+/// Escape hatch for unknown or future Discord components: an event payload delivered verbatim
+/// to an event variant holding a `discord.RawEvent`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RawEvent {
+    pub custom_id: str = ""
+    pub component_type: u64 = 0
+    pub values: Vec<str> = []
+    pub resolved_json: str = ""
+}

@@ -1,0 +1,1164 @@
+/// Tests for `@derive(discord.Commands)`: manifest JSON, generated helpers, dispatch and the
+/// reactive runtime end-to-end through `http.call`.
+namespace discord
+
+// ── Manifest fixture ───────────────────────────────────────────────────────────────────────
+
+@derive(std.Json, std.Eq)
+pub struct ManifestState {
+    pub value: str = "",
+}
+
+@derive(Copy, discord.Event, std.Json, std.Eq)
+pub enum ManifestEvent {
+    Noop,
+}
+
+@derive(Copy, std.Eq)
+pub enum ManifestMode {
+    Fast,
+    Slow,
+}
+
+@derive(discord.Commands)
+pub service ManifestUi {
+    @discord.command(description: "Typed options")
+    fn typed(
+        @discord.option.Option(description: "Text", min_length: 1, max_length: 10) text: str,
+        @discord.option.Option(description: "Count", min: 0, max: 10) count: i64,
+        @discord.option.Option(description: "Ratio") ratio: f64,
+        @discord.option.Option(description: "Flag") flag: bool,
+        @discord.option.Option(description: "Target") target: discord.User,
+        @discord.option.Option(description: "Channel") channel: discord.Channel,
+        @discord.option.Option(description: "Role") role: discord.Role,
+        @discord.option.Option(description: "Mentionable") mention: discord.Mentionable,
+        @discord.option.Option(description: "File") file: discord.Attachment,
+        @discord.option.Option(description: "Mode") mode: ManifestMode,
+        @discord.option.Option(description: "Note") note: Option<str>,
+    ) -> ManifestState
+
+    @discord.command(description: "Weather")
+    fn weather(@discord.option.Option(description: "City", autocomplete: "city") city: str) -> ManifestState
+
+    @discord.command(description: "Ban a user", group: "admin")
+    fn ban(@discord.option.Option(description: "Target") target: discord.User) -> ManifestState
+
+    @discord.command(description: "Kick a user", group: "admin")
+    fn kick(
+        @discord.option.Option(description: "Target") target: discord.User,
+        @discord.option.Option(description: "Reason") reason: Option<str>,
+    ) -> ManifestState
+
+    @discord.command(description: "Renamed command", name: "renamed")
+    fn named_op() -> ManifestState
+
+    @discord.user_command
+    fn inspect(target: discord.User) -> discord.Update<ManifestState>
+
+    @discord.message_command(name: "Quote Message")
+    fn quote(target: discord.Message) -> discord.Update<ManifestState>
+
+    @discord.autocomplete
+    fn city(query: str) -> Vec<discord.Choice>
+
+    @discord.render
+    fn view(state: ManifestState) -> discord.View
+
+    @discord.update
+    fn update(state: ManifestState, event: ManifestEvent) -> discord.Update<ManifestState>
+}
+
+pub layer ManifestUi.Live: ManifestUi {
+    fn typed(
+        text: str,
+        count: i64,
+        ratio: f64,
+        flag: bool,
+        target: discord.User,
+        channel: discord.Channel,
+        role: discord.Role,
+        mention: discord.Mentionable,
+        file: discord.Attachment,
+        mode: ManifestMode,
+        note: Option<str>,
+    ) -> ManifestState {
+        let mode_text: str = match mode {
+            .Fast => "Fast",
+            .Slow => "Slow",
+        }
+        let note_text: str = match note {
+            .Some(value) => value.clone(),
+            .None => "",
+        }
+        ManifestState {
+            value: "text=${text} count=${count} ratio=${ratio} flag=${flag} target=${target.id}/${target.username} channel=${channel.id}/${channel.name} role=${role.id}/${role.name} mention=${mention.id} file=${file.id}/${file.filename} mode=${mode_text} note=${note_text}",
+        }
+    }
+    fn weather(city: str) -> ManifestState { ManifestState { value: city.clone() } }
+    fn ban(target: discord.User) -> ManifestState { ManifestState { value: target.id.clone() } }
+    fn named_op() -> ManifestState { ManifestState { value: "named" } }
+    fn kick(target: discord.User, reason: Option<str>) -> ManifestState {
+        let _ = reason
+        ManifestState { value: target.id.clone() }
+    }
+    fn inspect(target: discord.User) -> discord.Update<ManifestState> {
+        discord.Update.Render { state: ManifestState { value: target.id.clone() } }
+    }
+    fn quote(target: discord.Message) -> discord.Update<ManifestState> {
+        discord.Update.Render { state: ManifestState { value: target.id.clone() } }
+    }
+    fn city(query: str) -> Vec<discord.Choice> {
+        let _ = query
+        []
+    }
+    fn view(state: ManifestState) -> discord.View {
+        discord.view().text(state.value)
+    }
+    fn update(state: ManifestState, event: ManifestEvent) -> discord.Update<ManifestState> {
+        let _ = event
+        discord.Update.Render { state: state.clone() }
+    }
+}
+
+// ── Runtime fixture ───────────────────────────────────────────────────────────────────────
+
+/// Failure raised by the failing demo handlers.
+@derive(Copy, std.Show)
+pub struct DemoFail {
+    pub code: i64 = 0,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DemoState {
+    pub count: i64 = 0,
+    /// Not rendered: used to observe a no-op update.
+    pub hidden: i64 = 0,
+    pub name: str = ""
+    pub choices: Vec<str> = []
+    pub bad: bool = false
+    pub explode_view: bool = false,
+}
+
+@derive(discord.Event, std.Json, std.Eq, std.Show)
+pub enum DemoEvent {
+    Inc,
+    Nudge,
+    Pick { values: Vec<str> },
+    Choose { choice: str },
+    Save { name: str, count: i64, flag: bool, choices: Vec<str> },
+    Edit,
+    Say,
+    Follow,
+    Done,
+    Bad,
+    ExplodeView,
+    Explode,
+    Raw { event: discord.RawEvent },
+}
+
+/// The modal used by both the `/edit` command and the `Edit` button.
+priv fn demo_modal() -> discord.Modal {
+    discord.modal("Edit demo", DemoEvent.Save { name: "", count: 0i64, flag: false, choices: [] })
+        .described_label("Name", "The display name", discord.text_input_field("name", "Name"))
+        .label("Count", discord.text_input_field("count", "0"))
+        .label("Flag", discord.checkbox_field("flag"))
+        .label("Choices", discord.string_select_field("choices", "Pick", [discord.option("A", "a"), discord.option("B", "b")]))
+}
+
+@derive(discord.Commands)
+pub service DemoUi {
+    @discord.command(description: "Start a demo")
+    fn demo(@discord.option.Option(description: "Starting count", min: 0, max: 100) count: i64) -> DemoState
+
+    @discord.command(description: "Ephemeral demo", ephemeral: true)
+    fn secret() -> DemoState
+
+    @discord.command(description: "Background demo", background: true)
+    fn slow(@discord.option.Option(description: "A URL") url: str) -> DemoState
+
+    @discord.command(description: "Failing demo")
+    fn fail() -> DemoState fails { DemoFail }
+
+    @discord.command(description: "Bad view demo")
+    fn bad() -> DemoState
+
+    @discord.command(description: "Open the editor")
+    fn edit() -> discord.Update<DemoState>
+
+    @discord.command(description: "Open an invalid modal")
+    fn bad_modal() -> discord.Update<DemoState>
+
+    @discord.command(description: "Weather")
+    fn weather(@discord.option.Option(description: "City", autocomplete: "city") city: str) -> DemoState
+
+    @discord.command(description: "Ban a user", group: "admin")
+    fn ban(@discord.option.Option(description: "Who to ban") target: discord.User) -> DemoState
+
+    @discord.user_command
+    fn inspect(target: discord.User) -> discord.Update<DemoState>
+
+    @discord.message_command
+    fn quote(target: discord.Message) -> DemoState
+
+    @discord.autocomplete
+    fn city(query: str) -> Vec<discord.Choice>
+
+    @discord.render
+    fn view(state: DemoState) -> discord.View fails { DemoFail }
+
+    @discord.update
+    fn update(state: DemoState, event: DemoEvent) -> discord.Update<DemoState> fails { DemoFail }
+}
+
+pub layer DemoUi.Live: DemoUi needs { discord.Session } {
+    fn demo(count: i64) -> DemoState {
+        let who: str = discord.context().user_id
+        DemoState { count, name: who.clone() }
+    }
+
+    fn secret() -> DemoState {
+        let who: str = discord.context().interaction_id
+        DemoState { name: who.clone() }
+    }
+
+    fn slow(url: str) -> DemoState {
+        DemoState { name: url.clone() }
+    }
+
+    fn fail() -> DemoState fails { DemoFail } {
+        fail DemoFail { code: 1i64 }
+    }
+
+    fn bad() -> DemoState {
+        DemoState { bad: true }
+    }
+
+    fn edit() -> discord.Update<DemoState> {
+        discord.Update.OpenModal { state: DemoState {}, modal: demo_modal() }
+    }
+
+    fn bad_modal() -> discord.Update<DemoState> {
+        let title: str = "this modal title is far too long to be accepted by discord limits"
+        discord.Update.OpenModal { state: DemoState {}, modal: discord.modal(title, DemoEvent.Save { name: "", count: 0i64, flag: false, choices: [] }).label("Name", discord.text_input_field("name", "Name")) }
+    }
+
+    fn weather(city: str) -> DemoState {
+        DemoState { name: city.clone() }
+    }
+
+    fn ban(target: discord.User) -> DemoState {
+        DemoState { name: target.username.clone() }
+    }
+
+    fn inspect(target: discord.User) -> discord.Update<DemoState> {
+        discord.Update.Render { state: DemoState { name: target.username.clone() } }
+    }
+
+    fn quote(target: discord.Message) -> DemoState {
+        DemoState { name: target.id.clone() }
+    }
+
+    fn city(query: str) -> Vec<discord.Choice> {
+        if query == "many" {
+            let out: Vec<discord.Choice> = []
+            for i in 0..30 {
+                out.push(discord.Choice { name: "city-${i}", value: "city-${i}" })
+            }
+            return out
+        }
+        let out: Vec<discord.Choice> = []
+        if query == "p" || query == "pa" || query == "" {
+            out.push(discord.Choice { name: "Paris", value: "Paris" })
+        }
+        if query == "p" || query == "po" || query == "" {
+            out.push(discord.Choice { name: "Porto", value: "Porto" })
+        }
+        out
+    }
+
+    fn view(state: DemoState) -> discord.View fails { DemoFail } {
+        if state.explode_view {
+            fail DemoFail { code: 2i64 }
+        }
+        if state.bad {
+            let v: discord.View = discord.view()
+            for i in 0..41 {
+                v = v.text("overflow ${i}")
+            }
+            return v
+        }
+        let choices_text: str = if state.choices.len() == 0u64 { "-" } else { std.text.join(state.choices, ",") }
+        discord.view()
+            .text("count=${state.count} name=${state.name} choices=${choices_text}")
+            .row([
+                discord.button("+1", DemoEvent.Inc),
+                discord.button("Nudge", DemoEvent.Nudge),
+                discord.button("Edit", DemoEvent.Edit),
+                discord.button("Say", DemoEvent.Say),
+                discord.button("Follow", DemoEvent.Follow),
+            ])
+            .row([
+                discord.button("Done", DemoEvent.Done),
+                discord.button("Bad", DemoEvent.Bad),
+                discord.button("Explode", DemoEvent.ExplodeView),
+            ])
+            .row([discord.string_select("Pick", [discord.option("A", "a"), discord.option("B", "b")], DemoEvent.Pick { values: [] })])
+            .row([discord.string_select("Choose", [discord.option("X", "x"), discord.option("Y", "y")], DemoEvent.Choose { choice: "" })])
+    }
+
+    fn update(state: DemoState, event: DemoEvent) -> discord.Update<DemoState> fails { DemoFail } {
+        match event {
+            .Inc => discord.Update.Render {
+                state: DemoState { count: state.count + 1i64, ..state.clone() },
+            },
+            .Nudge => discord.Update.Render {
+                state: DemoState { hidden: state.hidden + 1i64, ..state.clone() },
+            },
+            .Pick { values } => discord.Update.Render {
+                state: DemoState { choices: values.clone(), ..state.clone() },
+            },
+            .Choose { choice } => discord.Update.Render {
+                state: DemoState { name: choice.clone(), ..state.clone() },
+            },
+            .Save { name, count, flag, choices } => discord.Update.Render {
+                state: DemoState {
+                    count,
+                    hidden: if flag { 1i64 } else { state.hidden },
+                    name: name.clone(),
+                    choices: choices.clone(),
+                    ..state.clone()
+                },
+            },
+            .Edit => discord.Update.OpenModal { state: state.clone(), modal: demo_modal() },
+            .Say => discord.Update.Reply { state: state.clone(), reply: discord.Reply.ephemeral("hello") },
+            .Follow => discord.Update.Followup { state: state.clone(), reply: discord.Reply.text("followup") },
+            .Done => discord.Update.Deactivate { state: state.clone() },
+            .Bad => discord.Update.Render {
+                state: DemoState { bad: true, ..state.clone() },
+            },
+            .ExplodeView => discord.Update.Render {
+                state: DemoState { explode_view: true, ..state.clone() },
+            },
+            .Explode => fail DemoFail { code: 7i64 },
+            .Raw { event: raw } => discord.Update.Render {
+                state: DemoState {
+                    name: "${raw.custom_id}|${raw.component_type}|${raw.values.len()}",
+                    ..state.clone()
+                },
+            },
+        }
+    }
+}
+
+// ── Test helpers ──────────────────────────────────────────────────────────────────────────
+
+priv const DEMO_SEED: [u8; 32] = [7u8; 32]
+priv const DEMO_TS: str = "1234567890"
+
+priv fn demo_config() -> Config {
+    Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public(DEMO_SEED) },
+        application_id: "222",
+    }
+}
+
+priv fn demo_config_custom() -> Config {
+    Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public(DEMO_SEED) },
+        application_id: "222",
+        strings: Strings {
+            expired: "custom expired",
+            failed: "custom failed",
+            unknown_command: "custom unknown",
+            invalid_view: "custom invalid",
+        },
+    }
+}
+
+priv fn demo_headers(body: str) -> str {
+    let msg: str = DEMO_TS.clone()
+    msg.push(body)
+    let sig: str = std.enc.hex_str(std.crypto.ed25519_sign_bytes(DEMO_SEED, msg))
+    "X-Signature-Ed25519: ${sig}\r\nX-Signature-Timestamp: ${DEMO_TS}\r\n"
+}
+
+priv fn response_text(res: http.Response) -> str {
+    match res.body {
+        .Text(t) => t.clone(),
+        _ => "",
+    }
+}
+
+/// A slash command interaction with `name` and raw `options_json` (a JSON array).
+priv fn slash_body(id: str, name: str, options_json: str) -> str {
+    "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"channel_id\":\"444\",\"user\":{\"id\":\"u1\",\"username\":\"tester\"},\"data\":{\"id\":\"900\",\"name\":\"${name}\",\"type\":1,\"options\":${options_json}}}"
+}
+
+/// A component interaction on view key `id`.
+priv fn component_body(id: str, custom_id: str, component_type: u64, values_json: str) -> str {
+    "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":3,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"${custom_id}\",\"component_type\":${component_type},\"values\":${values_json}},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
+}
+
+/// A modal submit interaction for `custom_id` with one Label-wrapped input per field.
+priv fn modal_body(id: str, custom_id: str, components_json: str, from_message: bool) -> str {
+    if from_message {
+        "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":5,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"${custom_id}\",\"components\":${components_json}},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
+    } else {
+        "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":5,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"${custom_id}\",\"components\":${components_json}}}"
+    }
+}
+
+priv fn demo_post(body: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/", demo_headers(body), body)
+}
+
+// ── Manifest tests ────────────────────────────────────────────────────────────────────────
+
+test "Commands manifest emits exact JSON for typed options, choices, groups and context menus" {
+    let want: str = r#"[{"name":"typed","type":1,"description":"Typed options","options":[{"type":3,"name":"text","description":"Text","required":true,"min_length":1,"max_length":10},{"type":4,"name":"count","description":"Count","required":true,"min_value":0,"max_value":10},{"type":10,"name":"ratio","description":"Ratio","required":true},{"type":5,"name":"flag","description":"Flag","required":true},{"type":6,"name":"target","description":"Target","required":true},{"type":7,"name":"channel","description":"Channel","required":true},{"type":8,"name":"role","description":"Role","required":true},{"type":9,"name":"mention","description":"Mentionable","required":true},{"type":11,"name":"file","description":"File","required":true},{"type":3,"name":"mode","description":"Mode","required":true,"choices":[{"name":"Fast","value":"Fast"},{"name":"Slow","value":"Slow"}]},{"type":3,"name":"note","description":"Note"}]},{"name":"weather","type":1,"description":"Weather","options":[{"type":3,"name":"city","description":"City","required":true,"autocomplete":true}]},{"name":"admin","type":1,"description":"admin","options":[{"name":"ban","type":1,"description":"Ban a user","options":[{"type":6,"name":"target","description":"Target","required":true}]},{"name":"kick","type":1,"description":"Kick a user","options":[{"type":6,"name":"target","description":"Target","required":true},{"type":3,"name":"reason","description":"Reason"}]}]},{"name":"renamed","type":1,"description":"Renamed command","options":[]},{"name":"inspect","type":2},{"name":"Quote Message","type":3}]"#
+    assert ManifestUi.manifest() == want
+}
+
+test "generated view_of and validate report the view's violations" {
+    provide { ManifestUi.Live } {
+        let ok: ManifestState = ManifestState { value: "hi" }
+        assert ManifestUi.validate(ok).len() == 0u64
+        assert ManifestUi.view_of(ok).components.len() == 1u64
+    }
+}
+
+test "DemoUi.validate reports TooManyComponents for an oversized view" {
+    provide { DemoUi.Live, discord.Session = discord.Session.Jobs } {
+        let violations: Vec<discord.Violation> = DemoUi.validate(DemoState { bad: true })?
+        assert violations.len() == 1u64
+        match violations[0] {
+            .TooManyComponents { got, max } => {
+                assert got == 41u64
+                assert max == 40u64
+            }
+            _ => assert false,
+        }
+    }
+}
+
+// ── Runtime: preamble ─────────────────────────────────────────────────────────────────────
+
+test "runtime answers PING with type 1 and application/json" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"type\":1}"
+        let res: http.Response = demo_post(body)
+        assert res.status == 200u16
+        assert res.content_type == "application/json"
+        assert response_text(res) == "{\"type\":1}"
+    }
+}
+
+test "runtime answers a bad signature with 401" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"type\":1}"
+        let res: http.Response = http.call(.Post, "/", "X-Signature-Ed25519: 00\r\nX-Signature-Timestamp: ${DEMO_TS}\r\n", body)
+        assert res.status == 401u16
+        let res2: http.Response = http.call(.Post, "/", "", body)
+        assert res2.status == 401u16
+    }
+}
+
+test "runtime answers malformed JSON with 400" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "not json"
+        let res: http.Response = demo_post(body)
+        assert res.status == 400u16
+    }
+}
+
+test "runtime answers an unknown interaction type with 400, never a PONG" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"id\":\"1\",\"type\":99,\"token\":\"tok\"}"
+        let res: http.Response = demo_post(body)
+        assert res.status == 400u16
+        assert response_text(res) != "{\"type\":1}"
+    }
+}
+
+// ─── Runtime: commands ────────────────────────────────────────────────────────────────────
+
+test "slash command renders the initial view as type 4 with IS_COMPONENTS_V2 and the interaction context" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = slash_body("111", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":3}]")
+        let res: http.Response = demo_post(body)
+        assert res.status == 200u16
+        assert res.content_type == "application/json"
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":4,\"data\":{\"flags\":32768,\"components\":[")
+        assert text.contains("count=3 name=u1 choices=-")
+        assert text.contains("\"custom_id\":\"111:Inc\"")
+    }
+}
+
+test "ephemeral command sets the EPHEMERAL flag and sees the interaction id" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = slash_body("121", "secret", "[]")
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text.contains("\"flags\":32832")
+        assert text.contains("name=121")
+    }
+}
+
+test "background command is accepted and runs inline" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = slash_body("131", "slow", "[{\"type\":3,\"name\":\"url\",\"value\":\"https://example.com\"}]")
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text.contains("{\"type\":4,")
+        assert text.contains("name=https://example.com")
+        assert !text.contains("background")
+    }
+}
+
+test "unknown command answers ephemeral unknown_command" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = slash_body("141", "nope", "[]")
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text == "{\"type\":4,\"data\":{\"content\":\"Unknown command.\",\"flags\":64}}"
+    }
+}
+
+test "failing command answers ephemeral failed" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = slash_body("151", "fail", "[]")
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+    }
+}
+
+test "command returning an invalid view answers ephemeral invalid_view and stores nothing" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = slash_body("161", "bad", "[]")
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text == "{\"type\":4,\"data\":{\"content\":\"This view could not be rendered.\",\"flags\":64}}"
+        assert discord.Store.load_record("161", 0i64) is .None
+    }
+}
+
+test "grouped command dispatches through its subcommand" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"id\":\"171\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"id\":\"900\",\"name\":\"admin\",\"type\":1,\"options\":[{\"type\":1,\"name\":\"ban\",\"options\":[{\"type\":6,\"name\":\"target\",\"value\":\"u9\"}]}],\"resolved\":{\"users\":{\"u9\":{\"id\":\"u9\",\"username\":\"banned\"}}}}}"
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":4,")
+        assert text.contains("name=banned")
+    }
+}
+
+test "user and message context-menu commands dispatch" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let user_body: str = "{\"id\":\"181\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"id\":\"900\",\"name\":\"inspect\",\"type\":2,\"target_id\":\"u7\",\"resolved\":{\"users\":{\"u7\":{\"id\":\"u7\",\"username\":\"alice\"}}}}}"
+        let user_res: http.Response = demo_post(user_body)
+        let user_text: str = response_text(user_res)
+        assert user_text.starts_with("{\"type\":4,")
+        assert user_text.contains("name=alice")
+
+        let msg_body: str = "{\"id\":\"182\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"id\":\"900\",\"name\":\"quote\",\"type\":3,\"target_id\":\"m8\",\"resolved\":{\"messages\":{\"m8\":{\"id\":\"m8\",\"channel_id\":\"444\",\"flags\":0,\"components\":[]}}}}}"
+        let msg_res: http.Response = demo_post(msg_body)
+        let msg_text: str = response_text(msg_res)
+        assert msg_text.starts_with("{\"type\":4,")
+        assert msg_text.contains("name=m8")
+    }
+}
+
+test "command returning Update.OpenModal answers type 9 and a modal submit from a slash command answers type 4" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = slash_body("190", "edit", "[]")
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":9,\"data\":{")
+        assert text.contains("\"custom_id\":\"190:Save\"")
+        assert text.contains("\"title\":\"Edit demo\"")
+        assert text.contains("\"custom_id\":\"190:name\"")
+        assert text.contains("\"custom_id\":\"190:count\"")
+        assert text.contains("\"custom_id\":\"190:flag\"")
+        assert text.contains("\"custom_id\":\"190:choices\"")
+
+        let comps: str = r#"[{"type":18,"component":{"type":4,"custom_id":"190:name","value":"Alice"}},{"type":18,"component":{"type":4,"custom_id":"190:count","value":"42"}},{"type":18,"component":{"type":23,"custom_id":"190:flag","value":true}},{"type":18,"component":{"type":3,"custom_id":"190:choices","values":["a","b"]}}]"#
+        let submit: str = modal_body("191", "190:Save", comps, false)
+        let sub_res: http.Response = demo_post(submit)
+        let sub_text: str = response_text(sub_res)
+        assert sub_text.starts_with("{\"type\":4,")
+        assert sub_text.contains("count=42 name=Alice choices=a,b")
+    }
+}
+
+test "autocomplete answers type 8 with matching choices and caps at 25" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"id\":\"201\",\"application_id\":\"222\",\"type\":4,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"id\":\"900\",\"name\":\"weather\",\"type\":1,\"options\":[{\"type\":3,\"name\":\"city\",\"value\":\"p\",\"focused\":true}]}}"
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text == "{\"type\":8,\"data\":{\"choices\":[{\"name\":\"Paris\",\"value\":\"Paris\"},{\"name\":\"Porto\",\"value\":\"Porto\"}]}}"
+
+        let many: str = "{\"id\":\"202\",\"application_id\":\"222\",\"type\":4,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"id\":\"900\",\"name\":\"weather\",\"type\":1,\"options\":[{\"type\":3,\"name\":\"city\",\"value\":\"many\",\"focused\":true}]}}"
+        let many_res: http.Response = demo_post(many)
+        let many_text: str = response_text(many_res)
+        assert many_text.starts_with("{\"type\":8,\"data\":{\"choices\":[")
+        assert many_text.contains("\"name\":\"city-24\"")
+        assert !many_text.contains("\"name\":\"city-25\"")
+    }
+}
+
+test "unknown autocomplete command answers ephemeral unknown_command" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"id\":\"203\",\"application_id\":\"222\",\"type\":4,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"id\":\"900\",\"name\":\"nope\",\"type\":1,\"options\":[]}}"
+        let res: http.Response = demo_post(body)
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Unknown command.\",\"flags\":64}}"
+    }
+}
+
+// ── Runtime: components and updates ───────────────────────────────────────────────────────
+
+test "button click re-renders with type 7 and updates the stored state" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Test,
+    } {
+        let init: http.Response = demo_post(slash_body("211", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":5}]"))
+        assert response_text(init).contains("count=5")
+
+        let click: str = component_body("212", "211:Inc", 2u64, "[]")
+        let res: http.Response = demo_post(click)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":7,\"data\":{\"flags\":32768,\"components\":[")
+        assert text.contains("count=6")
+        assert text.contains("\"custom_id\":\"211:Inc\"")
+    }
+}
+
+test "a no-op click answers type 6 (DEFERRED_UPDATE_MESSAGE) and still saves state" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Test,
+    } {
+        let init: http.Response = demo_post(slash_body("221", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":2}]"))
+        assert response_text(init).contains("count=2")
+
+        let nudge: str = component_body("222", "221:Nudge", 2u64, "[]")
+        let res: http.Response = demo_post(nudge)
+        assert response_text(res) == "{\"type\":6}"
+
+        let rec: ViewRecord = discord.Store.load_record("221", 0i64) ?? ViewRecord {}
+        assert rec.state_json == "{\"count\":2,\"hidden\":1,\"name\":\"u1\",\"choices\":[],\"bad\":false,\"explode_view\":false}"
+    }
+}
+
+test "select values reach the update: Vec<str> gets all values and str gets the first" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("231", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+
+        let pick: str = component_body("232", "231:Pick", 3u64, "[\"a\",\"b\"]")
+        let pick_res: http.Response = demo_post(pick)
+        let pick_text: str = response_text(pick_res)
+        assert pick_text.contains("choices=a,b")
+
+        let choose: str = component_body("233", "231:Choose", 3u64, "[\"y\"]")
+        let choose_res: http.Response = demo_post(choose)
+        let choose_text: str = response_text(choose_res)
+        assert choose_text.contains("name=y")
+        assert choose_text.contains("choices=a,b")
+    }
+}
+
+test "component button Edit opens a modal and a modal submit from a component answers type 7" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("241", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":1}]"))
+        assert response_text(init).contains("count=1")
+
+        let edit: str = component_body("242", "241:Edit", 2u64, "[]")
+        let edit_res: http.Response = demo_post(edit)
+        assert response_text(edit_res).starts_with("{\"type\":9,")
+
+        let comps: str = r#"[{"type":18,"component":{"type":4,"custom_id":"241:name","value":"Bob"}},{"type":18,"component":{"type":4,"custom_id":"241:count","value":"9"}},{"type":18,"component":{"type":23,"custom_id":"241:flag","value":false}},{"type":18,"component":{"type":3,"custom_id":"241:choices","values":["b"]}}]"#
+        let submit: str = modal_body("243", "241:Save", comps, true)
+        let sub_res: http.Response = demo_post(submit)
+        let sub_text: str = response_text(sub_res)
+        assert sub_text.starts_with("{\"type\":7,")
+        assert sub_text.contains("count=9 name=Bob choices=b")
+    }
+}
+
+test "Update.Reply answers the given reply" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("251", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        let res: http.Response = demo_post(component_body("252", "251:Say", 2u64, "[]"))
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"hello\",\"flags\":64}}"
+    }
+}
+
+test "Update.Followup posts to the interaction webhook and answers type 6" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{\"id\":\"1\"}")
+        let init: http.Response = demo_post(slash_body("261", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        let res: http.Response = demo_post(component_body("262", "261:Follow", 2u64, "[]"))
+        assert response_text(res) == "{\"type\":6}"
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok"
+        assert reqs[0].method is .Post
+        match reqs[0].body.clone() {
+            .Json { data } => assert data == "{\"content\":\"followup\"}",
+            _ => assert false,
+        }
+    }
+}
+
+test "Update.Deactivate renders a disabled view, answers type 7 and deletes the state" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("271", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        let res: http.Response = demo_post(component_body("272", "271:Done", 2u64, "[]"))
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":7,")
+        assert text.contains("\"disabled\":true")
+        assert discord.Store.load_record("271", 0i64) is .None
+
+        let after: http.Response = demo_post(component_body("273", "271:Inc", 2u64, "[]"))
+        assert response_text(after) == "{\"type\":4,\"data\":{\"content\":\"This interaction expired.\",\"flags\":64}}"
+    }
+}
+
+test "a component click causing an invalid view answers ephemeral invalid_view" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("281", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        let res: http.Response = demo_post(component_body("282", "281:Bad", 2u64, "[]"))
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"This view could not be rendered.\",\"flags\":64}}"
+    }
+}
+
+test "failing update and failing view answer ephemeral failed" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("291", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        let explode: http.Response = demo_post(component_body("292", "291:Explode", 2u64, "[]"))
+        assert response_text(explode) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+        let explode_view: http.Response = demo_post(component_body("293", "291:ExplodeView", 2u64, "[]"))
+        assert response_text(explode_view) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+    }
+}
+
+test "an unknown event code reaches a RawEvent variant when the event enum has one" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("301", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        let raw_click: str = "{\"id\":\"302\",\"application_id\":\"222\",\"type\":3,\"token\":\"tok\",\"channel_id\":\"444\",\"data\":{\"custom_id\":\"301:Fancy\",\"component_type\":33,\"values\":[\"one\",\"two\"],\"resolved\":{\"a\":1}},\"message\":{\"id\":\"555\",\"channel_id\":\"444\",\"flags\":32768,\"components\":[]}}"
+        let res: http.Response = demo_post(raw_click)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":7,")
+        assert text.contains("name=301:Fancy|33|2")
+    }
+}
+
+test "expired view state answers ephemeral expired after the TTL passes" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Test,
+    } {
+        let init: http.Response = demo_post(slash_body("311", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        std.sys.Clock.Test.advance(std.time.nanos(DEFAULT_TTL_NS + 1u64))
+        let res: http.Response = demo_post(component_body("312", "311:Inc", 2u64, "[]"))
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"This interaction expired.\",\"flags\":64}}"
+    }
+}
+
+test "custom Strings override every generated error message" {
+    let config: Config = demo_config_custom()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let unknown: http.Response = demo_post(slash_body("321", "nope", "[]"))
+        assert response_text(unknown) == "{\"type\":4,\"data\":{\"content\":\"custom unknown\",\"flags\":64}}"
+        let failed: http.Response = demo_post(slash_body("322", "fail", "[]"))
+        assert response_text(failed) == "{\"type\":4,\"data\":{\"content\":\"custom failed\",\"flags\":64}}"
+        let bad: http.Response = demo_post(slash_body("323", "bad", "[]"))
+        assert response_text(bad) == "{\"type\":4,\"data\":{\"content\":\"custom invalid\",\"flags\":64}}"
+        let expired: http.Response = demo_post(component_body("324", "999:Inc", 2u64, "[]"))
+        assert response_text(expired) == "{\"type\":4,\"data\":{\"content\":\"custom expired\",\"flags\":64}}"
+    }
+}
+
+test "typed options decode str, i64, f64, bool, user, channel, role, mentionable, attachment, enum choice and Option" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        ManifestUi.App(config),
+        ManifestUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = r#"{"id":"401","application_id":"222","type":2,"token":"tok","channel_id":"444","user":{"id":"u1","username":"tester"},"data":{"id":"900","name":"typed","type":1,"options":[{"type":3,"name":"text","value":"hello"},{"type":4,"name":"count","value":-3},{"type":10,"name":"ratio","value":1.5},{"type":5,"name":"flag","value":true},{"type":6,"name":"target","value":"u2"},{"type":7,"name":"channel","value":"c2"},{"type":8,"name":"role","value":"r2"},{"type":9,"name":"mention","value":"m2"},{"type":11,"name":"file","value":"f2"},{"type":3,"name":"mode","value":"Slow"},{"type":3,"name":"note","value":"n2"}],"resolved":{"users":{"u2":{"id":"u2","username":"bob"}},"channels":{"c2":{"id":"c2","name":"general","type":0}},"roles":{"r2":{"id":"r2","name":"admin"}},"attachments":{"f2":{"id":"f2","filename":"a.txt","url":"https://x/a.txt","content_type":"text/plain"}}}}}"#
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text.contains("text=hello count=-3 ratio=1.5 flag=true target=u2/bob channel=c2/general role=r2/admin mention=m2 file=f2/a.txt mode=Slow note=n2")
+    }
+}
+
+test "an omitted optional option decodes to Option.None" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        ManifestUi.App(config),
+        ManifestUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = r#"{"id":"402","application_id":"222","type":2,"token":"tok","channel_id":"444","user":{"id":"u1","username":"tester"},"data":{"id":"900","name":"typed","type":1,"options":[{"type":3,"name":"text","value":"hi"},{"type":4,"name":"count","value":1},{"type":10,"name":"ratio","value":2.0},{"type":5,"name":"flag","value":false},{"type":6,"name":"target","value":"u2"},{"type":7,"name":"channel","value":"c2"},{"type":8,"name":"role","value":"r2"},{"type":9,"name":"mention","value":"m2"},{"type":11,"name":"file","value":"f2"},{"type":3,"name":"mode","value":"Fast"}]}}"#
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text.contains("mode=Fast note=")
+        assert !text.contains("mode=Fast note=x")
+    }
+}
+
+test "an unknown event code on an enum without a RawEvent variant answers ephemeral unknown_command" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        ManifestUi.App(config),
+        ManifestUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let init: http.Response = demo_post(slash_body("411", "weather", "[{\"type\":3,\"name\":\"city\",\"value\":\"Paris\"}]"))
+        assert response_text(init).contains("Paris")
+        let res: http.Response = demo_post(component_body("412", "411:Mystery", 2u64, "[]"))
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Unknown command.\",\"flags\":64}}"
+    }
+}
+
+test "a command's name override is used for dispatch" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        ManifestUi.App(config),
+        ManifestUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = r#"{"id":"421","application_id":"222","type":2,"token":"tok","channel_id":"444","user":{"id":"u1","username":"tester"},"data":{"id":"900","name":"Quote Message","type":3,"target_id":"m8","resolved":{"messages":{"m8":{"id":"m8","channel_id":"444","flags":0,"components":[]}}}}}"#
+        let res: http.Response = demo_post(body)
+        let text: str = response_text(res)
+        assert text.starts_with("{\"type\":4,")
+        assert text.contains("m8")
+    }
+}
+
+test "an invalid modal answers ephemeral invalid_view" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let res: http.Response = demo_post(slash_body("431", "bad_modal", "[]"))
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"This view could not be rendered.\",\"flags\":64}}"
+    }
+}
+
+test "a missing or malformed required option answers ephemeral failed" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let missing: http.Response = demo_post(slash_body("432", "demo", "[]"))
+        assert response_text(missing) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+        let malformed: http.Response = demo_post(slash_body("433", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":\"abc\"}]"))
+        assert response_text(malformed) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+    }
+}

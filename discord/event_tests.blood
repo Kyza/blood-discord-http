@@ -32,3 +32,21 @@ test "Event bound works through a generic helper and into a component" {
     assert b.event == .Some("Ping")
     assert b.kind == ComponentType.code(.Button)
 }
+
+@derive(discord.Event)
+priv enum DerivedEvent {
+    Inc,
+    Dec,
+    Pick { values: Vec<str> },
+    Name { name: str, n: i64 },
+}
+
+test "@derive(discord.Event) generates code for every variant" {
+    assert DerivedEvent.Inc.code() == "Inc"
+    assert Event.code(DerivedEvent.Dec) == "Dec"
+    assert DerivedEvent.Pick { values: ["a"] }.code() == "Pick"
+    assert DerivedEvent.Name { name: "x", n: 1i64 }.code() == "Name"
+    let c: Component = discord.button("x", DerivedEvent.Pick { values: ["a", "b"] })
+    assert c.event == Option<str>.Some("Pick")
+    assert Event.code(DerivedEvent.Inc) == "Inc"
+}

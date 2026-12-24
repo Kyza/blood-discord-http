@@ -1,0 +1,375 @@
+/// Tests for the runtime helpers, config, rest client and view/modal helpers.
+namespace discord
+
+// ── Config ─────────────────────────────────────────────────────────────────────────────────
+
+test "Config.from_hex parses a public key and fills the documented defaults" {
+    let hex: str = std.enc.hex_str(std.crypto.ed25519_public([7u8; 32]))
+    let config: Config = Config.from_hex(hex)?
+    assert std.enc.hex_str(config.public_key.key) == hex
+    assert config.application_id == ""
+    assert config.bot_token == ""
+    assert config.endpoint_path == "/"
+    assert config.view_ttl_ns == DEFAULT_TTL_NS
+    assert config.strings.expired == "This interaction expired."
+    assert config.strings.failed == "Something went wrong."
+    assert config.strings.unknown_command == "Unknown command."
+    assert config.strings.invalid_view == "This view could not be rendered."
+}
+
+test "Config.from_hex refuses malformed and wrong-length hex" {
+    let short: bool = try {
+        let _: Config = Config.from_hex("abcd")?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+    assert short
+    let bad: bool = try {
+        let _: Config = Config.from_hex("not hex at all")?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+    assert bad
+}
+
+// ── Custom ids and event input helpers ────────────────────────────────────────────────────
+
+test "split_custom_id splits at the first colon and tolerates a missing colon" {
+    let a: (str, str) = split_custom_id("123:Inc")
+    assert a.0 == "123"
+    assert a.1 == "Inc"
+    let b: (str, str) = split_custom_id("123:Pick:extra")
+    assert b.0 == "123"
+    assert b.1 == "Pick:extra"
+    let c: (str, str) = split_custom_id("no-colon")
+    assert c.0 == "no-colon"
+    assert c.1 == ""
+}
+
+test "strip_prefix_text removes the view key prefix when present" {
+    assert strip_prefix_text("190:name", "190:") == "name"
+    assert strip_prefix_text("name", "190:") == "name"
+    assert strip_prefix_text("190:name", "") == "190:name"
+}
+
+test "collect_modal_fields reads nested Label wrappers and strips the view key" {
+    let comps: Vec<std.json.Value> = std.json.decode<Vec<std.json.Value>>(r#"[{"type":18,"component":{"type":4,"custom_id":"190:name","value":"Alice"}},{"type":18,"component":{"type":3,"custom_id":"190:choices","values":["a","b"]}},{"type":18,"component":{"type":23,"custom_id":"190:flag","value":true}}]"#)?
+    let fields: Vec<EventField> = collect_modal_fields(comps, "190")
+    assert fields.len() == 3u64
+    assert fields[0].name == "name"
+    assert fields[0].value == "Alice"
+    assert fields[1].name == "choices"
+    assert fields[1].values.len() == 2u64
+    assert fields[1].values[1] == "b"
+    assert fields[2].name == "flag"
+    assert fields[2].has_bool
+    assert fields[2].bool_value
+}
+
+test "event_field helpers read named modal fields and fall back to select values" {
+    let input: EventInput = EventInput {
+        custom_id: "123:Save",
+        values: ["first", "second"],
+        fields: [
+            EventField { name: "name", value: "Alice" },
+            EventField { name: "count", value: "42" },
+            EventField { name: "flag", has_bool: true, bool_value: true },
+            EventField { name: "choices", values: ["a", "b"] },
+        ],
+    }
+    assert event_field_str(input, "name") == "Alice"
+    assert event_field_str(input, "missing") == "first"
+    assert event_field_i64(input, "count") == 42i64
+    assert event_field_i64(input, "missing_bad") == 0i64
+    assert event_field_bool(input, "flag")
+    assert !event_field_bool(input, "name")
+    assert event_field_values(input, "choices") == ["a", "b"]
+    assert event_field_values(input, "missing") == ["first", "second"]
+
+    let select_only: EventInput = EventInput { values: ["x", "y"] }
+    assert event_field_values(select_only, "values") == ["x", "y"]
+    assert event_field_str(select_only, "value") == "x"
+}
+
+test "parse_bool accepts true/false/1/0 and rejects other text" {
+    assert parse_bool("true") == Option<bool>.Some(true)
+    assert parse_bool("1") == Option<bool>.Some(true)
+    assert parse_bool("false") == Option<bool>.Some(false)
+    assert parse_bool("0") == Option<bool>.Some(false)
+    assert parse_bool("yes") is .None
+}
+
+test "resolved data decodes users, channels, roles and attachments with id fallbacks" {
+    let resolved: Option<std.json.Value> = std.json.decode<Option<std.json.Value>>(r#"{"users":{"u1":{"id":"u1","username":"alice"}},"channels":{"c1":{"id":"c1","name":"general","type":0}},"roles":{"r1":{"id":"r1","name":"admin"}},"attachments":{"f1":{"id":"f1","filename":"a.txt","url":"https://x/a","content_type":"text/plain"}}}"#)?
+    let user: User = decode_user(resolved, "u1")
+    assert user.username == "alice"
+    let channel: Channel = decode_channel(resolved, "c1")
+    assert channel.name == "general"
+    assert channel.kind == 0u64
+    let role: Role = decode_role(resolved, "r1")
+    assert role.name == "admin"
+    let file: Attachment = decode_attachment(resolved, "f1")
+    assert file.filename == "a.txt"
+    assert file.url == "https://x/a"
+    assert file.content_type == "text/plain"
+    // Missing ids fall back to the id alone.
+    let missing_user: User = decode_user(resolved, "nope")
+    assert missing_user.id == "nope"
+    assert missing_user.username == ""
+    let missing_channel: Channel = decode_channel(resolved, "nope")
+    assert missing_channel.id == "nope"
+    let no_resolved: User = decode_user(Option.None, "u9")
+    assert no_resolved.id == "u9"
+}
+
+test "raw_event copies the component payload into a RawEvent" {
+    let input: EventInput = EventInput {
+        custom_id: "123:Fancy",
+        component_type: 33u64,
+        values: ["a", "b"],
+        resolved_json: "{\"a\":1}",
+    }
+    let raw: RawEvent = raw_event(input)
+    assert raw.custom_id == "123:Fancy"
+    assert raw.component_type == 33u64
+    assert raw.values.len() == 2u64
+    assert raw.resolved_json == "{\"a\":1}"
+}
+
+// ── View and modal helpers ────────────────────────────────────────────────────────────────
+
+@derive(discord.Event)
+priv enum RtEvent {
+    Inc,
+    Pick { values: Vec<str> },
+}
+
+test "View.disable_interactive disables buttons, selects, overflow items and label children" {
+    let v: View = discord.view()
+        .text("hi")
+        .row([
+            discord.button("+1", RtEvent.Inc),
+            discord.string_select("p", [discord.option("A", "a")], RtEvent.Pick { values: [] }),
+        ])
+        .overflow_menu_items([discord.menu_item("m", RtEvent.Inc)])
+        .add(discord.label("Name", discord.text_input_field("name", "Name")))
+    let d: View = v.disable_interactive()
+    assert d.components[0].disabled is .None
+    assert d.components[1].components[0].disabled == Option<bool>.Some(true)
+    assert d.components[1].components[1].disabled == Option<bool>.Some(true)
+    assert d.components[2].groups[0].components[0].disabled == Option<bool>.Some(true)
+    match d.components[3].component {
+        .Some(child) => assert std.Box.get<Component>(child).disabled == Option<bool>.Some(true),
+        .None => assert false,
+    }
+}
+
+test "field-named modal inputs emit view_key-prefixed custom ids" {
+    let cases: Vec<Component> = [
+        text_input_field("name", "Name"),
+        text_input_paragraph_field("bio", "Bio"),
+        string_select_field("pick", "Pick", [discord.option("A", "a")]),
+        user_select_field("user", "User"),
+        role_select_field("role", "Role"),
+        mentionable_select_field("mention", "Mention"),
+        channel_select_field("channel", "Channel"),
+        file_upload_field("file"),
+        radio_group_field("radio", [discord.option("A", "a")]),
+        checkbox_group_field("checks", [discord.option("A", "a")]),
+        checkbox_field("flag"),
+        color_picker_field("color"),
+    ]
+    assert cases.len() == 12u64
+    assert cases[0].custom_id_of("77") == Option<str>.Some("77:name")
+    assert cases[1].custom_id_of("77") == Option<str>.Some("77:bio")
+    assert cases[2].custom_id_of("77") == Option<str>.Some("77:pick")
+    assert cases[11].custom_id_of("77") == Option<str>.Some("77:color")
+    // The existing event-bound modal inputs still work.
+    let old: Component = discord.text_input("Name", RtEvent.Inc)
+    assert old.custom_id_of("77") == Option<str>.Some("77:Inc")
+}
+
+test "Modal.components_values and Reply.for_modal resolve field custom ids" {
+    let m: Modal = discord.modal("Edit", RtEvent.Pick { values: [] })
+        .label("Name", discord.text_input_field("name", "Name"))
+        .described_label("Bio", "Tell us", discord.text_input_paragraph_field("bio", "Bio"))
+    let values: Vec<std.json.Value> = m.components_values("123")
+    assert values.len() == 2u64
+    let reply: Reply = Reply.for_modal(m, "123")
+    let json: str = reply.to_json()
+    assert json.contains("\"type\":9")
+    assert json.contains("\"custom_id\":\"123:Pick\"")
+    assert json.contains("\"title\":\"Edit\"")
+    assert json.contains("\"custom_id\":\"123:name\"")
+    assert json.contains("\"custom_id\":\"123:bio\"")
+}
+
+test "Update convenience constructors build each variant" {
+    let s: DemoState = DemoState { count: 1i64 }
+    let r: Update<DemoState> = Update.render(s.clone())
+    match r {
+        .Render { state } => assert state.count == 1i64,
+        _ => assert false,
+    }
+    let m: Update<DemoState> = Update.open_modal(s.clone(), discord.modal("Edit", RtEvent.Inc))
+    match m {
+        .OpenModal { state, modal } => {
+            assert state.count == 1i64
+            assert modal.title == "Edit"
+        }
+        _ => assert false,
+    }
+    let rp: Update<DemoState> = Update.reply(s.clone(), Reply.text("hi"))
+    match rp {
+        .Reply { state, reply } => {
+            assert state.count == 1i64
+            assert reply.kind is .ChannelMessageWithSource
+        }
+        _ => assert false,
+    }
+    let fl: Update<DemoState> = Update.followup(s.clone(), Reply.text("hi"))
+    match fl {
+        .Followup { state, reply } => {
+            assert state.count == 1i64
+            assert reply.kind is .ChannelMessageWithSource
+        }
+        _ => assert false,
+    }
+    let d: Update<DemoState> = Update.deactivate(s.clone())
+    match d {
+        .Deactivate { state } => assert state.count == 1i64,
+        _ => assert false,
+    }
+}
+
+test "Reply.message_payload_json returns the serialized message data" {
+    let r: Reply = Reply.text("hi")
+    assert Reply.message_payload_json(r) == "{\"content\":\"hi\"}"
+    assert Reply.message_payload_json(Reply.pong()) == "{}"
+}
+
+// ── Rest ───────────────────────────────────────────────────────────────────────────────────
+
+test "Rest.Http calls the interaction webhook endpoints through http.Client.Stub" {
+    provide {
+        std.Log.Null,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 200u16, "{\"id\":\"1\"}")
+        http.ClientStubCtrl.on_patch("/api/v10/webhooks/222/tok/messages/@original", 200u16, "{\"id\":\"1\"}")
+        http.ClientStubCtrl.on_delete("/api/v10/webhooks/222/tok/messages/@original", 200u16, "")
+        assert discord.Rest.followup("222", "tok", "{\"content\":\"hi\"}")
+        assert discord.Rest.edit_original("222", "tok", "{\"content\":\"edited\"}")
+        assert discord.Rest.delete_original("222", "tok")
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 3u64
+        assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok"
+        assert reqs[0].method is .Post
+        match reqs[0].body.clone() {
+            .Json { data } => assert data == "{\"content\":\"hi\"}",
+            _ => assert false,
+        }
+        assert reqs[1].url == "https://discord.com/api/v10/webhooks/222/tok/messages/@original"
+        assert reqs[1].method is .Patch
+        match reqs[1].body.clone() {
+            .Json { data } => assert data == "{\"content\":\"edited\"}",
+            _ => assert false,
+        }
+        assert reqs[2].url == "https://discord.com/api/v10/webhooks/222/tok/messages/@original"
+        assert reqs[2].method is .Delete
+    }
+}
+
+test "Rest.Http returns false on transport failure and non-2xx status" {
+    provide {
+        std.Log.Null,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        // No route registered: the stub fails the request.
+        assert !discord.Rest.followup("222", "tok", "{}")
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/222/tok", 500u16, "{\"message\":\"boom\"}")
+        assert !discord.Rest.followup("222", "tok", "{}")
+        assert !discord.Rest.edit_original("222", "tok", "{}")
+        assert !discord.Rest.delete_original("222", "tok")
+    }
+}
+
+// ── Runtime configuration wiring ─────────────────────────────────────────────────────────
+
+test "App routes on config.endpoint_path and answers unmatched paths with 404" {
+    let config: Config = Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public(DEMO_SEED) },
+        endpoint_path: "/interactions",
+    }
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"type\":1}"
+        let res: http.Response = http.call(.Post, "/interactions", demo_headers(body), body)
+        assert res.status == 200u16
+        assert response_text(res) == "{\"type\":1}"
+        let miss: http.Response = http.call(.Post, "/", demo_headers(body), body)
+        assert miss.status == 404u16
+        let wrong_method: http.Response = http.call(.Get, "/interactions", "", "")
+        assert wrong_method.status == 405u16
+    }
+}
+
+test "config.view_ttl_ns controls the idle expiry" {
+    let config: Config = Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public(DEMO_SEED) },
+        view_ttl_ns: 1000u64,
+    }
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Test,
+    } {
+        let init: http.Response = demo_post(slash_body("501", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
+        assert response_text(init).starts_with("{\"type\":4,")
+        std.sys.Clock.Test.advance(std.time.nanos(999u64))
+        let still: http.Response = demo_post(component_body("502", "501:Nudge", 2u64, "[]"))
+        assert response_text(still) == "{\"type\":6}"
+        // The Nudge click touched the record: its expiry is now 999 + 1000.
+        std.sys.Clock.Test.advance(std.time.nanos(1001u64))
+        let gone: http.Response = demo_post(component_body("503", "501:Inc", 2u64, "[]"))
+        assert response_text(gone) == "{\"type\":4,\"data\":{\"content\":\"This interaction expired.\",\"flags\":64}}"
+    }
+}
+
+test "the runtime leaves the ambient session after a request" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let body: str = "{\"type\":1}"
+        let res: http.Response = http.call(.Post, "/", demo_headers(body), body)
+        assert res.status == 200u16
+        let ctx: Context = discord.context()
+        assert ctx.interaction_id == ""
+        assert ctx.token == ""
+    }
+}

@@ -2,7 +2,51 @@
 /// embedded in its component's `custom_id` as `{view_key}:{code}`.
 namespace discord
 
-/// A closed user event type. `@derive(discord.Event)` generates this impl for enums.
+/// A closed user event type. `@derive(discord.Event)` generates this impl for enums: `code`
+/// matches every variant (payload variants included) to its declared variant name.
+@deriver(
+    derive_event,
+    uses: [],
+    outputs: ["default"],
+)
 pub trait Event {
     fn code(a: Self) -> str
+}
+
+/// Derives `Event` for a non-empty, non-linear enum: `code` returns the variant's name.
+pub fn derive_event(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        build_event_plan(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
+
+priv fn build_event_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Enum { linear, variants } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "Event applies to an `enum`" }
+    }
+    if linear {
+        fail std.meta.Refused { field: "", reason: "Event applies to a non-linear enum" }
+    }
+    if variants.len() == 0u64 {
+        fail std.meta.Refused { field: "", reason: "Event needs at least one variant" }
+    }
+    let b = std.meta.builder(s)
+    let scrut: std.meta.Expr = std.meta.param(mut b, 0u32)
+    let arms: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        let pat: std.meta.Pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "f_", v.fields)
+        let body: std.meta.Expr = std.meta.str_lit(mut b, v.name)
+        arms.push(std.meta.arm(mut b, pat, body))
+    }
+    let match_body: std.meta.Expr = std.meta.push_expr(mut b, std.meta.ExprNode.Match { scrutinee: scrut, arms })
+    let target_ty: std.meta.Ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: s.target, args: [] })
+    let item: std.meta.Item = std.meta.Item.Impl {
+        trait_def: s.trait_def,
+        self_type: target_ty,
+        fns: [std.meta.ImplFn { name: "code", overflow: std.meta.OverflowMode.Default, body: match_body }],
+    }
+    std.meta.items(b, [item])
 }

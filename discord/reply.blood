@@ -202,3 +202,42 @@ pub fn Reply.to_response(r: Reply) -> http.Response {
         body: http.Body.Text(r.to_json()),
     }
 }
+
+/// Decodes a view's rendered components JSON into the `Vec<std.json.Value>` a MessageData holds.
+pub fn view_components(view: View, view_key: str) -> Vec<std.json.Value> {
+    let text: str = view.components_json(view_key)
+    try {
+        std.json.decode<Vec<std.json.Value>>(text)?
+    } catch {
+        std.json.Bad { .. } => [],
+    }
+}
+
+/// The type 4 reply carrying a Components V2 view (flags from [[View.flags]]).
+pub fn view_reply(view: View, view_key: str) -> Reply {
+    Reply {
+        kind: .ChannelMessageWithSource,
+        data: .Some(.Message(MessageData { flags: view.flags(), components: view_components(view, view_key) })),
+    }
+}
+
+/// The type 7 update carrying a Components V2 view (flags from [[View.flags]]).
+pub fn view_update(view: View, view_key: str) -> Reply {
+    Reply {
+        kind: .UpdateMessage,
+        data: .Some(.Message(MessageData { flags: view.flags(), components: view_components(view, view_key) })),
+    }
+}
+
+/// The message payload JSON of a reply, used as an interaction followup body: the serialized
+/// `data` of a message reply, or `{}` when the reply carries no message.
+pub fn Reply.message_payload_json(r: Reply) -> str {
+    match r.data {
+        .Some(data) => match data {
+            .Message(m) => m.to_json(),
+            .Autocomplete(_) => "{}",
+            .Modal(_) => "{}",
+        },
+        .None => "{}",
+    }
+}

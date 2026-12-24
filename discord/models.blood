@@ -47,6 +47,36 @@ pub struct User {
     pub public_flags: u64 = 0
 }
 
+/// A Discord channel object (the fields the library reads from `resolved` option data).
+@derive(std.Json, std.Eq)
+pub struct Channel {
+    pub id: str = ""
+    pub name: str = ""
+    @std.Json(rename: "type") pub kind: u64 = 0
+}
+
+/// A Discord role object (the fields the library reads from `resolved` option data).
+@derive(std.Json, std.Eq)
+pub struct Role {
+    pub id: str = ""
+    pub name: str = ""
+}
+
+/// A Discord attachment object (the fields the library reads from `resolved` option data).
+@derive(std.Json, std.Eq)
+pub struct Attachment {
+    pub id: str = ""
+    pub filename: str = ""
+    pub url: str = ""
+    pub content_type: str = ""
+}
+
+/// A mentionable resolved option (a user or a role, identified by its snowflake).
+@derive(std.Json, std.Eq)
+pub struct Mentionable {
+    pub id: str = ""
+}
+
 /// A guild member object; `user` is absent on partial members in resolved data.
 @derive(std.Json, std.Eq)
 pub struct Member {
@@ -157,6 +187,12 @@ pub struct Interaction {
 /// The typed interaction type; an unknown future code reads as `.Ping`.
 pub fn Interaction.kind(i: Interaction) -> InteractionType {
     InteractionType.from_code(i.kind) ?? .Ping
+}
+
+/// The typed interaction type, or `None` for an unknown future code. Use this when an unknown
+/// type must not be treated as a PING.
+pub fn Interaction.kind_opt(i: Interaction) -> Option<InteractionType> {
+    InteractionType.from_code(i.kind)
 }
 
 /// Whether this interaction is a PING.
