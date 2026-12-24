@@ -1,0 +1,550 @@
+/// Tests for background commands: `discord.Background` queue, generated `{T}.Background`
+/// handler, edit-original payloads and `discord.sync`.
+namespace discord
+
+@derive(Copy, std.Show)
+pub struct BgFail {
+    pub code: i64 = 0,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BgState {
+    pub label: str = ""
+    pub bad: bool = false,
+}
+
+@derive(Copy, discord.Event, std.Json, std.Eq)
+pub enum BgEvent {
+    Noop,
+}
+
+priv service BgProbe {
+    fn runs() -> u64
+}
+
+@derive(discord.Commands)
+pub service BgUi {
+    @discord.command(description: "Slow job", background: true)
+    fn slow(@discord.option.Option(description: "Work item") item: str) -> BgState
+
+    @discord.command(description: "Slow secret job", background: true, ephemeral: true)
+    fn secret_slow() -> BgState
+
+    @discord.command(description: "Slow failing job", background: true)
+    fn slow_fail() -> BgState fails { BgFail }
+
+    @discord.command(description: "Slow secret failing job", background: true, ephemeral: true)
+    fn secret_slow_fail() -> BgState fails { BgFail }
+
+    @discord.command(description: "Slow bad view", background: true)
+    fn slow_bad() -> BgState
+
+    @discord.command(description: "Slow update job", background: true)
+    fn slow_update() -> discord.Update<BgState>
+
+    @discord.command(description: "Slow deactivate job", background: true)
+    fn slow_deactivate() -> discord.Update<BgState>
+
+    @discord.render
+    fn view(state: BgState) -> discord.View
+
+    @discord.update
+    fn update(state: BgState, event: BgEvent) -> discord.Update<BgState>
+}
+
+pub layer BgUi.Live: BgUi, BgProbe needs { discord.Session } {
+    let runs_cell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+
+    fn slow(item: str) -> BgState {
+        let _ = std.sync.Atomic.fetch_add(runs_cell, 1u64, std.sync.Ordering.AcqRel)
+        let id: str = discord.context().interaction_id
+        BgState { label: "${item}|${id}" }
+    }
+
+    fn secret_slow() -> BgState {
+        let _ = std.sync.Atomic.fetch_add(runs_cell, 1u64, std.sync.Ordering.AcqRel)
+        BgState { label: "secret" }
+    }
+
+    fn slow_fail() -> BgState fails { BgFail } {
+        let _ = std.sync.Atomic.fetch_add(runs_cell, 1u64, std.sync.Ordering.AcqRel)
+        fail BgFail { code: 1i64 }
+    }
+
+    fn secret_slow_fail() -> BgState fails { BgFail } {
+        let _ = std.sync.Atomic.fetch_add(runs_cell, 1u64, std.sync.Ordering.AcqRel)
+        fail BgFail { code: 2i64 }
+    }
+
+    fn slow_bad() -> BgState {
+        let _ = std.sync.Atomic.fetch_add(runs_cell, 1u64, std.sync.Ordering.AcqRel)
+        BgState { bad: true }
+    }
+
+    fn slow_update() -> discord.Update<BgState> {
+        let _ = std.sync.Atomic.fetch_add(runs_cell, 1u64, std.sync.Ordering.AcqRel)
+        discord.Update.Render { state: BgState { label: "updated" } }
+    }
+
+    fn slow_deactivate() -> discord.Update<BgState> {
+        let _ = std.sync.Atomic.fetch_add(runs_cell, 1u64, std.sync.Ordering.AcqRel)
+        discord.Update.Deactivate { state: BgState { label: "done" } }
+    }
+
+    fn view(state: BgState) -> discord.View {
+        if state.bad {
+            let v: discord.View = discord.view()
+            for i in 0..41u64 {
+                v = v.text("overflow ${i}")
+            }
+            return v
+        }
+        discord.view().text("slow ${state.label}")
+    }
+
+    fn update(state: BgState, event: BgEvent) -> discord.Update<BgState> {
+        let _ = event
+        discord.Update.Render { state: state.clone() }
+    }
+
+    fn runs() -> u64 {
+        std.sync.Atomic.load(runs_cell, std.sync.Ordering.Acquire)
+    }
+}
+
+/// Counter service used by the concurrent queue test.
+priv shareable service BgCount {
+    fn add();
+    fn total() -> u64;
+}
+
+priv layer BgCountMem: BgCount {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    fn add() { let _ = std.sync.Atomic.fetch_add(count, 1u64, std.sync.Ordering.AcqRel) }
+    fn total() -> u64 { std.sync.Atomic.load(count, std.sync.Ordering.Acquire) }
+}
+
+// ── Test helpers ──────────────────────────────────────────────────────────────────────────
+
+priv const BG_SEED: [u8; 32] = [9u8; 32]
+priv const BG_TS: str = "1234567890"
+
+priv fn bg_config() -> Config {
+    Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public(BG_SEED) },
+        application_id: "222",
+        bot_token: "bot-token",
+    }
+}
+
+priv fn bg_config_custom() -> Config {
+    Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public(BG_SEED) },
+        application_id: "222",
+        bot_token: "bot-token",
+        strings: Strings {
+            expired: "custom expired",
+            failed: "custom failed",
+            unknown_command: "custom unknown",
+            invalid_view: "custom invalid",
+        },
+    }
+}
+
+priv fn bg_headers(body: str) -> str {
+    let msg: str = BG_TS.clone()
+    msg.push(body)
+    let sig: str = std.enc.hex_str(std.crypto.ed25519_sign_bytes(BG_SEED, msg))
+    "X-Signature-Ed25519: ${sig}\r\nX-Signature-Timestamp: ${BG_TS}\r\n"
+}
+
+priv fn bg_response_text(res: http.Response) -> str {
+    match res.body {
+        .Text(t) => t.clone(),
+        _ => "",
+    }
+}
+
+priv fn bg_slash_body(id: str, name: str, options_json: str) -> str {
+    "{\"id\":\"${id}\",\"application_id\":\"222\",\"type\":2,\"token\":\"tok\",\"channel_id\":\"444\",\"user\":{\"id\":\"u1\",\"username\":\"tester\"},\"data\":{\"id\":\"900\",\"name\":\"${name}\",\"type\":1,\"options\":${options_json}}}"
+}
+
+priv fn bg_post(body: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/", bg_headers(body), body)
+}
+
+/// The JSON body of a recorded stub request, or `""` for a non-JSON body.
+priv fn bg_request_json(req: http.ClientRequest) -> str {
+    match req.body.clone() {
+        .Json { data } => data.clone(),
+        _ => "",
+    }
+}
+
+// ── Background command end-to-end ─────────────────────────────────────────────────────────
+
+test "background command answers type 5, does not run the handler, and the worker edits the original" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        BgUi.App(config.clone()),
+        BgUi.Background(config),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let body: str = bg_slash_body("601", "slow", "[{\"type\":3,\"name\":\"item\",\"value\":\"alpha\"}]")
+        let res: http.Response = bg_post(body)
+        assert res.status == 200u16
+        assert res.content_type == "application/json"
+        assert bg_response_text(res) == "{\"type\":5}"
+        assert BgProbe.runs() == 0u64
+        assert http.ClientStubCtrl.requests().len() == 0u64
+
+        let job: BackgroundJob = discord.Background.take()?
+        assert job.interaction_json == body
+        assert discord.context().interaction_id == ""
+        discord.BackgroundHandler.run(job)
+        assert discord.context().interaction_id == ""
+        assert BgProbe.runs() == 1u64
+
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].url == "https://discord.com/api/v10/webhooks/222/tok/messages/@original"
+        assert reqs[0].method is .Patch
+        assert bg_request_json(reqs[0]) == "{\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"slow alpha|601\"}]}"
+
+        let record: ViewRecord = discord.Store.load_record("601", 0i64) ?? ViewRecord {}
+        assert record.view_key == "601"
+        assert record.state_json == "{\"label\":\"alpha|601\",\"bad\":false}"
+    }
+}
+
+test "ephemeral background command defers ephemerally but edits with IS_COMPONENTS_V2 only" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        BgUi.App(config.clone()),
+        BgUi.Background(config),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let body: str = bg_slash_body("602", "secret_slow", "[]")
+        let res: http.Response = bg_post(body)
+        assert bg_response_text(res) == "{\"type\":5,\"data\":{\"flags\":64}}"
+        assert BgProbe.runs() == 0u64
+
+        let job: BackgroundJob = discord.Background.take()?
+        discord.BackgroundHandler.run(job)
+        assert BgProbe.runs() == 1u64
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert bg_request_json(reqs[0]) == "{\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"slow secret\"}]}"
+    }
+}
+
+test "background handler failure and invalid view edit the original with the matching strings" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        BgUi.App(config.clone()),
+        BgUi.Background(config),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let fail_body: str = bg_slash_body("603", "slow_fail", "[]")
+        assert bg_response_text(bg_post(fail_body)) == "{\"type\":5}"
+        discord.BackgroundHandler.run(discord.Background.take()?)
+        assert BgProbe.runs() == 1u64
+
+        let bad_body: str = bg_slash_body("604", "slow_bad", "[]")
+        assert bg_response_text(bg_post(bad_body)) == "{\"type\":5}"
+        discord.BackgroundHandler.run(discord.Background.take()?)
+        assert BgProbe.runs() == 2u64
+
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert bg_request_json(reqs[0]) == "{\"content\":\"Something went wrong.\"}"
+        assert bg_request_json(reqs[1]) == "{\"content\":\"This view could not be rendered.\"}"
+        assert discord.Store.load_record("604", 0i64) is .None
+    }
+}
+
+test "ephemeral background handler failure keeps the EPHEMERAL flag in the error edit" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        BgUi.App(config.clone()),
+        BgUi.Background(config),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let body: str = bg_slash_body("605", "secret_slow_fail", "[]")
+        assert bg_response_text(bg_post(body)) == "{\"type\":5,\"data\":{\"flags\":64}}"
+        discord.BackgroundHandler.run(discord.Background.take()?)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert bg_request_json(reqs[0]) == "{\"content\":\"Something went wrong.\",\"flags\":64}"
+    }
+}
+
+test "background custom Strings override the handler failure and invalid view texts" {
+    let config: Config = bg_config_custom()
+    provide {
+        std.Log.Null,
+        BgUi.App(config.clone()),
+        BgUi.Background(config),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let fail_body: str = bg_slash_body("606", "slow_fail", "[]")
+        assert bg_response_text(bg_post(fail_body)) == "{\"type\":5}"
+        discord.BackgroundHandler.run(discord.Background.take()?)
+        let bad_body: str = bg_slash_body("607", "slow_bad", "[]")
+        assert bg_response_text(bg_post(bad_body)) == "{\"type\":5}"
+        discord.BackgroundHandler.run(discord.Background.take()?)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert bg_request_json(reqs[0]) == "{\"content\":\"custom failed\"}"
+        assert bg_request_json(reqs[1]) == "{\"content\":\"custom invalid\"}"
+    }
+}
+
+test "background command returning Update.Render renders and Update.Deactivate disables the view" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        BgUi.App(config.clone()),
+        BgUi.Background(config),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let upd_body: str = bg_slash_body("608", "slow_update", "[]")
+        assert bg_response_text(bg_post(upd_body)) == "{\"type\":5}"
+        discord.BackgroundHandler.run(discord.Background.take()?)
+        let deact_body: str = bg_slash_body("609", "slow_deactivate", "[]")
+        assert bg_response_text(bg_post(deact_body)) == "{\"type\":5}"
+        discord.BackgroundHandler.run(discord.Background.take()?)
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert bg_request_json(reqs[0]) == "{\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"slow updated\"}]}"
+        assert bg_request_json(reqs[1]) == "{\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"slow done\"}]}"
+        assert BgProbe.runs() == 2u64
+    }
+}
+
+test "a full background queue answers ephemeral failed and runs nothing" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        BgUi.App(config.clone()),
+        BgUi.Background(config),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        for _i in 0..DEFAULT_BACKGROUND_CAPACITY {
+            assert discord.Background.submit(BackgroundJob { interaction_json: "fill" })
+        }
+        assert !discord.Background.submit(BackgroundJob { interaction_json: "overflow" })
+        let body: str = bg_slash_body("610", "slow", "[{\"type\":3,\"name\":\"item\",\"value\":\"x\"}]")
+        let res: http.Response = bg_post(body)
+        assert bg_response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+        assert BgProbe.runs() == 0u64
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}
+
+// ─── discord.sync ──────────────────────────────────────────────────────────────────────────
+
+test "discord.sync PUTs the manifest to the global and guild endpoints with Discord headers" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 200u16, "[]")
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/guilds/333/commands", 200u16, "[]")
+        let config: Config = bg_config()
+        let manifest: str = "[{\"name\":\"slow\",\"type\":1,\"description\":\"Slow job\",\"options\":[]}]"
+        assert discord.sync(config, manifest, discord.Scope.Global)
+        assert discord.sync(config, manifest, discord.Scope.Guild { id: "333" })
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert reqs[0].url == "https://discord.com/api/v10/applications/222/commands"
+        assert reqs[0].method is .Put
+        assert reqs[0].headers.get("Authorization") == Option<str>.Some("Bot bot-token")
+        assert reqs[0].headers.get("User-Agent") == Option<str>.Some(BOT_USER_AGENT)
+        assert reqs[0].headers.get("Content-Type") == Option<str>.Some("application/json")
+        assert bg_request_json(reqs[0]) == manifest
+        assert reqs[1].url == "https://discord.com/api/v10/applications/222/guilds/333/commands"
+        assert reqs[1].method is .Put
+        assert reqs[1].headers.get("Authorization") == Option<str>.Some("Bot bot-token")
+        assert reqs[1].headers.get("User-Agent") == Option<str>.Some(BOT_USER_AGENT)
+        assert reqs[1].headers.get("Content-Type") == Option<str>.Some("application/json")
+        assert bg_request_json(reqs[1]) == manifest
+    }
+}
+
+test "discord.sync returns false on a transport error or a non-2xx status" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let config: Config = bg_config()
+        // No route registered: the stub fails the request.
+        assert !discord.sync(config, "[]", discord.Scope.Global)
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 500u16, "{}")
+        assert !discord.sync(config, "[]", discord.Scope.Global)
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/guilds/333/commands", 204u16, "")
+        assert discord.sync(config, "[]", discord.Scope.Guild { id: "333" })
+    }
+}
+
+// ─── Background.Memory queue ──────────────────────────────────────────────────────────────
+
+test "Background.Memory is FIFO, close wakes take, and submit after close is false" {
+    provide { discord.Background.Memory } {
+        assert discord.Background.submit(BackgroundJob { interaction_json: "one" })
+        assert discord.Background.submit(BackgroundJob { interaction_json: "two" })
+        let first: BackgroundJob = discord.Background.take()?
+        assert first.interaction_json == "one"
+        let second: BackgroundJob = discord.Background.take()?
+        assert second.interaction_json == "two"
+        discord.Background.close()
+        assert !discord.Background.submit(BackgroundJob { interaction_json: "three" })
+        let closed: bool = try {
+            let _ = discord.Background.take()?
+            false
+        } catch {
+            BackgroundClosed { .. } => true,
+        }
+        assert closed
+    }
+}
+
+test "Background.Memory close wakes a worker blocked in take across PoolTasks forks" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, BgCountMem, discord.Background.Memory, std.sys.Clock.Live } {
+        scope {
+            let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
+                let closed: bool = try {
+                    let _ = discord.Background.take()?
+                    false
+                } catch {
+                    BackgroundClosed { .. } => true,
+                }
+                if closed {
+                    BgCount.add()
+                }
+            }
+            let gate: std.sync.WaitFlag = std.sync.WaitFlag.new()
+            let _ = gate.wait_timeout(20_000_000u64)
+            let started: u64 = std.sys.Clock.now()
+            discord.Background.close()
+            let _ = std.tasks.Task.join_ok<()>(move worker)
+            let elapsed: u64 = std.sys.Clock.now() - started
+            assert BgCount.total() == 1u64
+            assert elapsed < 1_000_000_000u64
+        }
+    }
+}
+
+test "Background.Memory handles concurrent submit and take across PoolTasks forks" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, BgCountMem, discord.Background.Memory, std.sys.Clock.Live } {
+        scope {
+            let takers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _k in 0..4u64 {
+                takers.push_linear(fork {
+                    loop {
+                        let got: bool = try {
+                            let _ = discord.Background.take()?
+                            true
+                        } catch {
+                            BackgroundClosed { .. } => false,
+                        }
+                        if !got {
+                            break
+                        }
+                        BgCount.add()
+                    }
+                })
+            }
+            let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for p in 0..4u64 {
+                senders.push_linear(fork {
+                    for i in 0..25u64 {
+                        let ok: bool = discord.Background.submit(BackgroundJob {
+                            interaction_json: "job-${p}-${i}",
+                        })
+                        assert ok
+                    }
+                })
+            }
+            Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move senders, |move t| std.tasks.Task.join_ok<()>(move t))
+            let started: u64 = std.sys.Clock.now()
+            let gate: std.sync.WaitFlag = std.sync.WaitFlag.new()
+            while BgCount.total() < 100u64 && std.sys.Clock.now() - started < 5_000_000_000u64 {
+                let _ = gate.wait_timeout(1_000_000u64)
+            }
+            assert BgCount.total() == 100u64
+            discord.Background.close()
+            Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move takers, |move t| std.tasks.Task.join_ok<()>(move t))
+        }
+    }
+}

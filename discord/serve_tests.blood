@@ -1,0 +1,199 @@
+/// Tests for the native server wiring: `discord.serve`, `discord.serve_with`, the background
+/// worker loop and `ServeOptions` defaults.
+namespace discord
+
+/// `Net` whose `listen` always fails, so `serve` / `serve_with` exercise worker startup and
+/// teardown without a blocking server loop.
+priv layer FailListenNet: std.sys.Net needs { std.sys.Net } {
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    ..
+}
+
+test "ServeOptions defaults match the documented worker count, address and drain" {
+    let options: ServeOptions = ServeOptions {}
+    assert options.addr == http.LOOPBACK
+    assert options.workers == DEFAULT_BACKGROUND_WORKERS
+    assert options.workers == 4u64
+    assert options.drain_ms == 5000u64
+    assert options.sync is .None
+}
+
+test "serve_with runs command sync before serving and reports a listen failure cleanly" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Net.Live,
+        FailListenNet,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+    } {
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 200u16, "[]")
+        let options: ServeOptions = ServeOptions {
+            workers: 2u64,
+            drain_ms: 10u64,
+            sync: Option.Some(SyncOptions {
+                config: config.clone(),
+                manifest_json: "[{\"name\":\"slow\"}]",
+                scope: Scope.Global,
+            }),
+        }
+        let failed: bool = try {
+            serve_with(0u16, options)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            http.RouteConflict.Duplicate { .. }
+            | http.RouteConflict.AmbiguousParam { .. }
+            | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. }
+            | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+        }
+        assert failed
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Put
+        assert reqs[0].url == "https://discord.com/api/v10/applications/222/commands"
+        assert reqs[0].headers.get("Authorization") == Option<str>.Some("Bot bot-token")
+        assert reqs[0].headers.get("User-Agent") == Option<str>.Some(BOT_USER_AGENT)
+        match reqs[0].body.clone() {
+            .Json { data } => assert data == "[{\"name\":\"slow\"}]",
+            _ => assert false,
+        }
+    }
+}
+
+test "serve_with logs a failed command sync and still attempts to serve" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Net.Live,
+        FailListenNet,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+    } {
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 500u16, "{}")
+        let options: ServeOptions = ServeOptions {
+            workers: 1u64,
+            drain_ms: 10u64,
+            sync: Option.Some(SyncOptions {
+                config: config.clone(),
+                manifest_json: "[]",
+                scope: Scope.Guild { id: "333" },
+            }),
+        }
+        let failed: bool = try {
+            serve_with(0u16, options)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            http.RouteConflict.Duplicate { .. }
+            | http.RouteConflict.AmbiguousParam { .. }
+            | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. }
+            | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+        }
+        assert failed
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Put
+        assert reqs[0].url == "https://discord.com/api/v10/applications/222/guilds/333/commands"
+    }
+}
+
+test "serve uses the default options, runs no sync, and reports a listen failure cleanly" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Net.Live,
+        FailListenNet,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.App(config.clone()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+    } {
+        let failed: bool = try {
+            serve(0u16)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            http.RouteConflict.Duplicate { .. }
+            | http.RouteConflict.AmbiguousParam { .. }
+            | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. }
+            | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+        }
+        assert failed
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}
+
+test "background_worker takes jobs from the queue and exits on close" {
+    let config: Config = bg_config()
+    provide {
+        std.Log.Null,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        BgUi.Background(config.clone()),
+        BgUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+    } {
+        http.ClientStubCtrl.on_patch(
+            "/api/v10/webhooks/222/tok/messages/@original",
+            200u16,
+            "{\"id\":\"1\"}",
+        )
+        let interaction: str = bg_slash_body("711", "slow", "[{\"type\":3,\"name\":\"item\",\"value\":\"worker\"}]")
+        assert discord.Background.submit(BackgroundJob { interaction_json: interaction })
+        scope {
+            let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
+                background_worker()
+            }
+            let gate: std.sync.WaitFlag = std.sync.WaitFlag.new()
+            let started: u64 = std.sys.Clock.now()
+            while BgProbe.runs() == 0u64 && std.sys.Clock.now() - started < 2_000_000_000u64 {
+                let _ = gate.wait_timeout(1_000_000u64)
+            }
+            assert BgProbe.runs() == 1u64
+            discord.Background.close()
+            let _ = std.tasks.Task.join_ok<()>(move worker)
+        }
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Patch
+        assert bg_request_json(reqs[0]) == "{\"flags\":32768,\"components\":[{\"type\":10,\"content\":\"slow worker|711\"}]}"
+    }
+}

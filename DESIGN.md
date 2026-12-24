@@ -142,16 +142,34 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   `BoundServer.run_tls*`.
 - Background work:
   - `http.App` layer can declare `needs { std.tasks.Tasks }`; a `scope` inside `handle` joins
-    before `handle` returns. How to fork: put the worker `fork` in a `scope` outside the request
-    (in `discord.serve`), give the handler a `Channel`/`Sink`, handler does `try_send` and
-    returns.
+    before `handle` returns. Background work must fork in a `scope` outside the request (in
+    `discord.serve`), not inside the handler's scope.
+  - Implemented as `discord.Background` (`discord/background.blood`): `submit(BackgroundJob) ->
+    bool` (non-blocking, false when full or closed), `take() -> BackgroundJob fails {
+    BackgroundClosed }` (blocks, wakes on close), `close()`. `Background.Memory` is a bounded
+    `std.sync.Channel<BackgroundJob>` (`DEFAULT_BACKGROUND_CAPACITY = 256`), safe across
+    `PoolTasks` forks, torn down with `defer` draining the linear channel. `BackgroundJob {
+    interaction_json }` carries the raw interaction request body. `BackgroundHandler.run(job)` is
+    implemented by the generated `{T}.Background` layer. `DEFAULT_BACKGROUND_WORKERS = 4`.
+  - `discord.serve` / `discord.serve_with` (`discord/serve.blood`) open a `scope`, fork one
+    worker per configured worker running `Background.take()` -> `BackgroundHandler.run(job)`
+    (break on `BackgroundClosed`), `defer` closes the queue and joins every worker, then runs
+    `http.serve_with`. `serve_with` takes `ServeOptions { addr, workers, drain_ms, sync }`;
+    `ServeOptions.sync: Option<SyncOptions { config, manifest_json, scope }>` runs `discord.sync`
+    before serving, logging a failure without aborting.
   - `PoolTasks` needs `.Scheduler` capability on external deps; on wasm32 `Tasks.width() == 1`
-    and `PoolTasks` runs inline.
-  - `http.BodyPlan.Worker` + `http.WorkerPool` + `http.WorkerLane.FromPool` exists for
-    route-level offload; `WorkerHandler` must be implemented.
+    and `PoolTasks` runs inline. Worker-visible services holding state should be `shareable` with
+    `Atomic`/`Mutex`/`Shared` state; plain services without layer state still work in raw forks
+    (verified in the probe).
   - Probe caveat: 0.0.20 accepts non-`shareable` layer state from a worker fork, so thread
     safety still depends on using `Atomic`/`Mutex`/`Shared`; always close the channel before
     joining a worker blocked in `recv`.
+  - Observed in Blood 0.0.20: `http.serve_with` with `tick_ms: None` blocks in its reactor wait
+    and does not return when the enclosing task scope is cancelled (`while !r.is_drained()` in
+    `pkg/http/server/app_service.blood` at the locked commit); use signals or a tick returning
+    `TickAction.Stop` for graceful server stop. Tests for `serve`/`serve_with` therefore assert
+    sync and worker startup/teardown via a failing `std.sys.Net.listen` instead of a blocking
+    loop.
   - Report: `discord-research/blood-bg-probe.md`.
 - View/memo probes: `memo<K>(key: K, build: () -> Vec<u64>)` accepts `{ => ... }` closure
   literals capturing locals; `std.sync.Mutex<Map<str, Vec<u64>>>` works in a layer;
@@ -249,10 +267,26 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
   - TTL: configurable, default 1 hour idle. Native uses a per-key Mutex for load/update/save;
     Durable Object serializes; KV is last-write-wins.
 - `discord.Config` — public key (hex), application id, bot token, endpoint path (default `/`),
-  view TTL, store, strings, optional sync scope.
+  view TTL, strings. Sync settings moved to `discord.ServeOptions.sync` (`SyncOptions { config,
+  manifest_json, scope }`).
 - `discord.Strings` — every library-generated string, default English, overridable (for a
   localization library). Includes expired-click text, handler failure text, unknown command,
   view violation, etc.
+- `discord.BackgroundJob { interaction_json }` — one queued background command (the raw
+  interaction request body).
+- `discord.BackgroundClosed {}` — failure of `Background.take` once the queue is closed and
+  drained.
+- `discord.Background` — service: `submit(job: BackgroundJob) -> bool`, `take() ->
+  BackgroundJob fails { BackgroundClosed }`, `close()`. `discord.Background.Memory` is the
+  bounded in-process `Channel` layer; `discord.DEFAULT_BACKGROUND_WORKERS = 4`, `discord.
+  DEFAULT_BACKGROUND_CAPACITY = 256`.
+- `discord.BackgroundHandler` — service: `run(job: BackgroundJob)`; implemented by the generated
+  `{T}.Background` layer.
+- `discord.Scope { Global, Guild { id } }` — command registration scope. `discord.BOT_USER_AGENT
+  = "DiscordBot (https://github.com/kyza/blood-discord, 0.1.0)"`. `discord.sync(config,
+  manifest_json, scope) -> bool needs { http.Client }`.
+- `discord.SyncOptions { config, manifest_json, scope }`, `discord.ServeOptions { addr, workers,
+  drain_ms, sync }`, `discord.serve(port)`, `discord.serve_with(port, options)`.
 
 ### Localization (compile-time where possible)
 
@@ -342,10 +376,33 @@ layer CounterLive: CounterUi needs { discord.Session } {
   names, descriptions, option/choice counts, required-before-optional, subcommand nesting,
   supported param types, duplicate names. (The compiler does not validate op attribute keys, so
   the deriver does.)
-- Generated items (in `{T}` namespace): `{T}.App` (`layer {T}.App: http.App needs { {T} }`),
-  `{T}.manifest() -> str` (registration JSON), `{T}.view_of(state) -> discord.View`,
-  `{T}.validate(state) -> Vec<discord.Violation>`, dispatch glue, event decode/encode, and
-  background worker glue.
+- Generated items (in `{T}` namespace): `{T}.manifest() -> str` (registration JSON),
+  `{T}.view_of(state) -> discord.View`, `{T}.validate(state) -> Vec<discord.Violation>`,
+  `{T}.view_outcome(state)`, `{T}.invoke_update(state, event)`, `{T}.decode_event(code, input)`,
+  `{T}.dispatch_command(interaction)`, `{T}.dispatch_autocomplete(interaction)`,
+  `{T}.apply_update(...)`, `{T}.route(interaction, config)`,
+  `{T}.is_background_command(interaction) -> bool` (match on the command key),
+  `{T}.background_ephemeral(interaction) -> bool` (matches a `background: true, ephemeral: true`
+  command), `{T}.sync(config, scope) -> bool` (`discord.sync(config, {T}.manifest(), scope)`),
+  `layer {T}.Background(move config: discord.Config): discord.BackgroundHandler needs { {T},
+  discord.Session, discord.Store, discord.Rest, std.sys.Clock, std.Log }`, and
+  `layer {T}.App(move config: discord.Config): http.App needs { {T}, discord.Session,
+  discord.Store, discord.Rest, discord.Background, std.sys.Clock, std.Log }`.
+- `background: true` on a command: `{T}.App`'s handler submits `BackgroundJob { interaction_json:
+  raw body }` to `discord.Background` and immediately answers type 5 (`DEFERRED_CHANNEL_MESSAGE_
+  WITH_SOURCE`, with `EPHEMERAL` only when the command has `ephemeral: true`); if the queue is
+  full or closed it answers ephemeral `config.strings.failed`. `{T}.Background.run(job)` decodes
+  the Interaction, enters/leaves `discord.Session`, dispatches the command method (typed options
+  as usual), renders `{T}.view_outcome(state)` for `State`/`Update.Render` (or
+  `Update.Deactivate`), validates with `interaction.id` as view key, saves the view record, and
+  calls `discord.Rest.edit_original(config.application_id, interaction.token, payload_json)` with
+  `{"flags":32768,"components":[...]}` (IS_COMPONENTS_V2 only — edit-original accepts only
+  SUPPRESS_EMBEDS and IS_COMPONENTS_V2, never EPHEMERAL). Handler failure or failed view edits
+  with `config.strings.failed`; invalid view logs violations and edits with
+  `config.strings.invalid_view`; unknown command edits with `config.strings.unknown_command`.
+  Error edits include `"flags":64` when the deferred reply was ephemeral. `Update.OpenModal`,
+  `.Reply` and `.Followup` from a background command are treated as failures (logged and edited
+  with `config.strings.failed`).
 - Functions are pure: `view(state)`, `update(state, event)`; the current interaction is read via
   `discord.context()` (the generated App layer provides `discord.Session` around every call).
 
@@ -385,6 +442,10 @@ layer CounterLive: CounterUi needs { discord.Session } {
 - `Update.Deactivate`: re-render with every interactive component disabled, drop state.
 - Handler failure (Blood `fails E`): ephemeral notice (default `discord.Strings.failed`),
   server-side log with details, always acknowledge Discord.
+- Background command failure: the deferred reply (type 5) is already sent, so the worker edits
+  the original response with `config.strings.failed` (and `"flags":64` when the command was
+  ephemeral); an invalid view edits it with `config.strings.invalid_view`; a queue that is full or
+  closed answers the initial request ephemeral `config.strings.failed`.
 - View violates limits: ephemeral notice, log, never send the invalid payload.
 - Missing or expired state: expired response + disable components as above.
 - Invalid signature: HTTP 401 (required by Discord).
@@ -393,23 +454,38 @@ layer CounterLive: CounterUi needs { discord.Session } {
 
 ### Command sync
 
-- Explicit `discord.sync(...)`: `PUT /applications/{application.id}/commands` (Global) or
-  `PUT /applications/{application.id}/guilds/{guild.id}/commands` (Guild(id)) with the
-  compile-time manifest JSON (all command types, because bulk overwrite replaces all types).
-- Optional `sync` setting on `discord.serve`; default: no automatic sync on startup.
+- Implemented as `discord.sync(config, manifest_json, scope)` in `discord/sync.blood`: `PUT
+  /applications/{application.id}/commands` (`Scope.Global`) or
+  `PUT /applications/{application.id}/guilds/{guild.id}/commands` (`Scope.Guild { id }`) with
+  the compile-time manifest JSON (all command types, because bulk overwrite replaces all types),
+  headers `Authorization: Bot {bot_token}`, `User-Agent: {BOT_USER_AGENT}` and `Content-Type:
+  application/json`. Returns `true` on 2xx, `false` on transport error, invalid header or
+  non-2xx. Generated `{T}.sync(config, scope)` wraps `{T}.manifest()`.
+- Explicit `discord.sync(...)`; `discord.serve_with(port, ServeOptions { sync: Some(SyncOptions
+  { ... }) })` runs it before serving (logging on failure and continuing); `discord.serve` and
+  the default `ServeOptions` do no automatic sync.
+- Blood refuses `Copy` on `discord.Scope` because its `Guild { id: str }` field holds text
+  (`invalid_copy`); `Scope` derives `std.Eq` and `std.Show` only.
 - Example bot syncs a guild in dev (instant), global in production.
 
 ### Native adapter (`pkg/http`)
 
-- `discord.serve(port)` / `discord.serve_with(port, options)` / `discord.serve_on_signals(...)`
-  wraps `http.serve` / `serve_on_signals`.
+- `discord.serve(port)` (`discord/serve.blood`) serves `http.App` on `127.0.0.1:port` with
+  `DEFAULT_BACKGROUND_WORKERS = 4` workers, `drain_ms = 5000`, no sync. `discord.serve_with(port,
+  ServeOptions { addr, workers, drain_ms, sync })` adds explicit options: `addr` (default
+  `http.LOOPBACK`), `workers` (default `DEFAULT_BACKGROUND_WORKERS`), `drain_ms` (default 5000),
+  `sync` (`Option.None` default; `Some(SyncOptions { config, manifest_json, scope })` runs
+  `discord.sync` first).
+- `serve` / `serve_with` open a `scope`, fork `workers` tasks running `Background.take()` ->
+  `BackgroundHandler.run(job)` (exit on `BackgroundClosed`), `defer` `Background.close()` and join
+  every worker, then call `http.serve_with(port, http.ServeOptions { addr, drain_ms }, |_|
+  TickAction.Continue)`.
+- `std.tasks.PoolTasks` is required in the root `provide` for native workers; each fork is a real
+  OS thread task. Worker state must live in `Atomic`/`Mutex`/`Shared`.
 - Generated `layer {T}.App: http.App` registers `POST {endpoint_path}`; verifies signature,
-  handles PING, decodes the interaction, dispatches.
+  handles PING, decodes the interaction, and answers `background: true` commands with type 5
+  while submitting the raw body to `discord.Background` (see above).
 - Raise `http.Config.max_body` for interaction payloads (default 1 MiB).
-- `background: true` on native: `discord.serve` starts background worker tasks with
-  `std.tasks.PoolTasks` (real OS threads; `scope` around serving, `Channel` of jobs); the handler
-  answers type 5 deferred immediately, the worker runs the command, renders the view and edits
-  the original response via `http.Client` (`PATCH /webhooks/{app_id}/{token}/messages/@original`).
 - `discord.Store.Memory` by default; app can provide another store layer.
 - Optional `BodyPlan.Worker` offload for the interactions route so the reactor thread never runs
   handler code (requires `http.WorkerPool` + `WorkerLane.FromPool`, native only).

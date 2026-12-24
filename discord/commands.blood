@@ -1,5 +1,6 @@
 /// `@derive(discord.Commands)` on a `service`: generates the command manifest, typed command
-/// and autocomplete dispatch, event decoding, the view helpers and the `App` layer.
+/// and autocomplete dispatch, event decoding, the view helpers, background worker glue and the
+/// `App` layer.
 ///
 /// Marker attributes on the service's operations:
 /// - `@discord.command(description: "...", name: "...", group: "...", background: true, ephemeral: true)`
@@ -30,7 +31,18 @@
 /// description is the group name; one group level only). Commands return the state type `S` or
 /// `discord.Update<S>`; `view` and `update` may declare `fails` (caught and answered with
 /// `config.strings.failed`). `S` must implement `std.Json` (derive it on the state type).
-/// `background: true` is accepted and currently runs inline.
+///
+/// `background: true` commands answer `DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE` (type 5; with
+/// `EPHEMERAL` only when the command also has `ephemeral: true`) immediately, submit the raw
+/// interaction request body to `discord.Background`, and are executed by `{T}.Background` (a
+/// `discord.BackgroundHandler`) on the worker pool started by `discord.serve` /
+/// `discord.serve_with`. The worker enters the interaction's `discord.Session`, runs the command
+/// method, renders and validates the view under the interaction id as view key, stores the view
+/// record and edits the original response with `discord.Rest.edit_original` (payload
+/// `{"flags":32768,"components":[...]}`, IS_COMPONENTS_V2 only). A failed handler, failed view,
+/// unknown command or invalid view edits the original with the matching `config.strings.*`
+/// text (with `EPHEMERAL` when the deferred reply was ephemeral). When the background queue is
+/// full or closed the endpoint answers ephemeral `config.strings.failed`.
 ///
 /// Generated items in the `{T}` namespace:
 /// - `{T}.manifest() -> str` — the JSON array of application commands for bulk overwrite.
@@ -44,8 +56,16 @@
 /// - `{T}.dispatch_autocomplete(interaction: discord.Interaction) -> discord.AutocompleteResult`.
 /// - `{T}.apply_update(update: discord.Update<S>, interaction, config, record, ephemeral)`.
 /// - `{T}.route(interaction: discord.Interaction, config: discord.Config) -> http.Response`.
+/// - `{T}.is_background_command(interaction: discord.Interaction) -> bool` — whether the
+///   interaction's command key matches a command declared with `background: true`.
+/// - `{T}.background_ephemeral(interaction: discord.Interaction) -> bool` — whether it matches a
+///   command declared with both `background: true` and `ephemeral: true`.
+/// - `layer {T}.Background(move config: discord.Config): discord.BackgroundHandler needs { {T},
+///   discord.Session, discord.Store, discord.Rest, std.sys.Clock, std.Log }`.
+/// - `{T}.sync(config: discord.Config, scope: discord.Scope) -> bool` — `discord.sync(config,
+///   {T}.manifest(), scope)` (needs `http.Client`).
 /// - `layer {T}.App(move config: discord.Config): http.App needs { {T}, discord.Session,
-///   discord.Store, discord.Rest, std.sys.Clock, std.Log }`.
+///   discord.Store, discord.Rest, discord.Background, std.sys.Clock, std.Log }`.
 namespace discord
 
 // ── Operation marker traits ────────────────────────────────────────────────────────────────
@@ -106,7 +126,10 @@ namespace discord
 
 /// Item indices of the generated items, for `std.meta.emitted_def`. The order must match the
 /// `items` list built in `build_commands_plan`: manifest, view_of, validate, view_outcome,
-/// invoke_update, decode_event, dispatch_command, dispatch_autocomplete, apply_update, route, App.
+/// invoke_update, decode_event, dispatch_command, dispatch_autocomplete, apply_update, route,
+/// is_background_command, background_ephemeral, App, Background, sync. An item can only refer to
+/// items emitted before it.
+priv const ITEM_MANIFEST: u64 = 0u64
 priv const ITEM_VIEW_OF: u64 = 1u64
 priv const ITEM_VIEW_OUTCOME: u64 = 3u64
 priv const ITEM_INVOKE_UPDATE: u64 = 4u64
@@ -115,6 +138,8 @@ priv const ITEM_DISPATCH_COMMAND: u64 = 6u64
 priv const ITEM_DISPATCH_AUTOCOMPLETE: u64 = 7u64
 priv const ITEM_APPLY_UPDATE: u64 = 8u64
 priv const ITEM_ROUTE: u64 = 9u64
+priv const ITEM_IS_BACKGROUND_COMMAND: u64 = 10u64
+priv const ITEM_BACKGROUND_EPHEMERAL: u64 = 11u64
 
 /// One command parameter, parsed and validated from the method signature and `@Option` attrs.
 priv struct ParamSpec {
@@ -194,6 +219,11 @@ priv struct CommandDefs {
     priv rest_def: std.meta.Def,
     priv clock_def: std.meta.Def,
     priv log_def: std.meta.Def,
+    priv background_def: std.meta.Def,
+    priv background_job_def: std.meta.Def,
+    priv background_handler_def: std.meta.Def,
+    priv scope_def: std.meta.Def,
+    priv client_def: std.meta.Def,
     priv fn_preamble: std.meta.Def,
     priv fn_enter_context: std.meta.Def,
     priv fn_leave_context: std.meta.Def,
@@ -233,9 +263,20 @@ priv struct CommandDefs {
     priv fn_autocomplete_data: std.meta.Def,
     priv fn_view_validate: std.meta.Def,
     priv fn_reply_pong: std.meta.Def,
+    priv fn_reply_defer_message: std.meta.Def,
     priv fn_reply_to_response: std.meta.Def,
     priv fn_response_text: std.meta.Def,
     priv fn_router_add: std.meta.Def,
+    priv fn_sync: std.meta.Def,
+    priv fn_background_decode: std.meta.Def,
+    priv fn_background_render: std.meta.Def,
+    priv fn_background_deactivate: std.meta.Def,
+    priv fn_background_fail: std.meta.Def,
+    priv fn_background_unknown: std.meta.Def,
+    priv fn_background_unavailable_response: std.meta.Def,
+    priv fn_body_bytes: std.meta.Def,
+    priv fn_from_utf8_lossy: std.meta.Def,
+    priv fn_log_error: std.meta.Def,
 }
 
 // ── Small deriver helpers ──────────────────────────────────────────────────────────────────
@@ -1262,6 +1303,22 @@ priv fn decode_param_value(
     }
 }
 
+/// The dispatch key of one command: `"{kind}:{name}"` or `"{kind}:{group}/{name}"`.
+priv fn command_dispatch_key(cmd: CommandSpec) -> str {
+    let kind_prefix: str = if cmd.marker == "user_command" {
+        "2"
+    } else if cmd.marker == "message_command" {
+        "3"
+    } else {
+        "1"
+    };
+    if cmd.marker == "command" && cmd.group != "" {
+        "${kind_prefix}:${cmd.group}/${cmd.name}"
+    } else {
+        "${kind_prefix}:${cmd.name}"
+    }
+}
+
 /// One generated match arm of `dispatch_command`: decode the command's options, call the
 /// user method catching `fails`, and wrap the result in `CommandResult`.
 priv fn build_command_arm(
@@ -1271,22 +1328,8 @@ priv fn build_command_arm(
     cmd: CommandSpec,
     state_ty: std.meta.Ty,
 ) -> std.meta.MatchArm {
-    // shortcut: `background: true` runs inline until the background worker pool lands; then a
-    // background command will answer type 5 deferred and finish the render in a worker.
-    let _ = cmd.background
-    let kind_prefix: str = if cmd.marker == "user_command" {
-        "2"
-    } else if cmd.marker == "message_command" {
-        "3"
-    } else {
-        "1"
-    };
-    let key: str = if cmd.marker == "command" && cmd.group != "" {
-        "${kind_prefix}:${cmd.group}/${cmd.name}"
-    } else {
-        "${kind_prefix}:${cmd.name}"
-    };
-    let pat: std.meta.Pat = std.meta.str_pat(mut b, key);
+    let key: str = command_dispatch_key(cmd)
+    let pat: std.meta.Pat = std.meta.str_pat(mut b, key)
     let steps: Vec<std.meta.Step> = []
     let arg_exprs: Vec<std.meta.Expr> = []
     if cmd.marker == "user_command" {
@@ -1853,13 +1896,55 @@ priv fn emit_app_layer(
 
     let enter_call: std.meta.Expr = call_fn(mut b, u.fn_enter_context, [read_arg(local_expr(mut b, "interaction"))]);
     let leave_call: std.meta.Expr = call_fn(mut b, u.fn_leave_context, []);
+
+    // if is_background_command(interaction) {
+    //     if Background.submit(BackgroundJob { interaction_json: body_text(req) }) {
+    //         Reply.to_response(Reply.defer_message(background_ephemeral(interaction)))
+    //     } else {
+    //         background_unavailable_response(config)
+    //     }
+    // } else {
+    //     route(interaction, config)
+    // }
+    let body_bytes_call: std.meta.Expr = call_fn(mut b, u.fn_body_bytes, [
+        read_arg(std.meta.param(mut b, 0u32)),
+    ]);
+    let body_text_call: std.meta.Expr = call_fn(mut b, u.fn_from_utf8_lossy, [
+        read_arg(body_bytes_call),
+    ]);
+    let job_init: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.StructInit {
+            ty: u.background_job_def,
+            type_args: [],
+            fields: [std.meta.FieldInit { name: "interaction_json", value: body_text_call }],
+        },
+    );
+    let submit_call: std.meta.Expr = call_svc_op(mut b, u.background_def, "submit", [read_arg(job_init)]);
+    let ephemeral_call: std.meta.Expr = call_item(mut b, ITEM_BACKGROUND_EPHEMERAL, [
+        read_arg(local_expr(mut b, "interaction")),
+    ]);
+    let defer_reply_call: std.meta.Expr = call_fn(mut b, u.fn_reply_defer_message, [read_arg(ephemeral_call)]);
+    let defer_response: std.meta.Expr = call_fn(mut b, u.fn_reply_to_response, [read_arg(defer_reply_call)]);
+    let busy_response: std.meta.Expr = call_fn(mut b, u.fn_background_unavailable_response, [read_arg(config_local)]);
+    let submit_body: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.If { cond: submit_call, then_branch: defer_response, else_branch: busy_response },
+    );
+    let is_background_call: std.meta.Expr = call_item(mut b, ITEM_IS_BACKGROUND_COMMAND, [
+        read_arg(local_expr(mut b, "interaction")),
+    ]);
     let route_call: std.meta.Expr = call_item(mut b, ITEM_ROUTE, [
         read_arg(local_expr(mut b, "interaction")),
         read_arg(local_expr(mut b, "config")),
     ]);
+    let routed_body: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.If { cond: is_background_call, then_branch: submit_body, else_branch: route_call },
+    );
     let defer_route: std.meta.Expr = std.meta.push_expr(
         mut b,
-        std.meta.ExprNode.Defer { action: leave_call, body: route_call },
+        std.meta.ExprNode.Defer { action: leave_call, body: routed_body },
     );
     let interaction_body: std.meta.Expr = std.meta.block_tail(mut b, [enter_call], defer_route);
     let interaction_pat: std.meta.Pat = variant_pat(mut b, u.preamble_def, "Interaction", [pat_field(mut b, "interaction", "interaction")]);
@@ -1893,6 +1978,7 @@ priv fn emit_app_layer(
             named_ty(mut b, u.session_def),
             named_ty(mut b, u.store_def),
             named_ty(mut b, u.rest_def),
+            named_ty(mut b, u.background_def),
             named_ty(mut b, u.clock_def),
             named_ty(mut b, u.log_def),
         ],
@@ -1901,6 +1987,271 @@ priv fn emit_app_layer(
             std.meta.ImplFn { name: "handle", overflow: std.meta.OverflowMode.Default, body: handle_body },
         ],
         target: .Some(u.http_app_def),
+    }
+}
+
+/// Calls generated `{T}.background_ephemeral(interaction)` inside a generated body where
+/// `interaction` is bound.
+priv fn background_ephemeral_expr(mut b: std.meta.Builder) -> std.meta.Expr {
+    let ephemeral_call: std.meta.Expr = call_item(mut b, ITEM_BACKGROUND_EPHEMERAL, [
+        read_arg(local_expr(mut b, "interaction")),
+    ]);
+    ephemeral_call
+}
+
+/// `{ let vo = {T}.view_outcome(state); discord.background_render<S>(interaction, config, state,
+/// vo, ephemeral) }` (or `background_deactivate<S>` when `deactivate` is true).
+priv fn background_render_state(
+    mut b: std.meta.Builder,
+    u: CommandDefs,
+    state_ty: std.meta.Ty,
+    deactivate: bool,
+) -> std.meta.Expr {
+    let vo_call: std.meta.Expr = call_item(mut b, ITEM_VIEW_OUTCOME, [
+        read_arg(local_expr(mut b, "state")),
+    ]);
+    let args: Vec<std.meta.CallArg> = [
+        read_arg(local_expr(mut b, "interaction")),
+        read_arg(local_expr(mut b, "config")),
+        read_arg(local_expr(mut b, "state")),
+        read_arg(local_expr(mut b, "vo")),
+        read_arg(local_expr(mut b, "ephemeral")),
+    ]
+    let finish: std.meta.Expr = if deactivate {
+        call_def(mut b, u.fn_background_deactivate, [state_ty], args)
+    } else {
+        call_def(mut b, u.fn_background_render, [state_ty], args)
+    };
+    std.meta.let_expr(mut b, "vo", named_ty(mut b, u.view_outcome_def), vo_call, finish)
+}
+
+/// Generates `{T}.is_background_command` (or `{T}.background_ephemeral` when `only_ephemeral`
+/// is true): a match on `discord.command_key` of the interaction's command data.
+priv fn emit_background_check(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    u: CommandDefs,
+    service: str,
+    fn_name: str,
+    commands: Vec<CommandSpec>,
+    only_ephemeral: bool,
+) -> std.meta.Item {
+    let _ = s
+    let interaction_local: std.meta.Expr = local_expr(mut b, "interaction");
+    let data_call: std.meta.Expr = call_fn(mut b, u.fn_command_data, [read_arg(interaction_local)]);
+    let none_pat: std.meta.Pat = variant_pat(mut b, u.opt_def, "None", []);
+    let some_pat: std.meta.Pat = variant_pat(mut b, u.opt_def, "Some", [pat_field(mut b, "value", "cd")]);
+    let key_call: std.meta.Expr = call_fn(mut b, u.fn_command_key, [read_arg(local_expr(mut b, "cd"))]);
+    let key_arms: Vec<std.meta.MatchArm> = []
+    for cmd in commands {
+        if !cmd.background {
+            continue
+        }
+        if only_ephemeral && !cmd.ephemeral {
+            continue
+        }
+        let key: str = command_dispatch_key(cmd)
+        key_arms.push(std.meta.arm(mut b, std.meta.str_pat(mut b, key), bool_expr(mut b, true)))
+    }
+    let wild_key: std.meta.Pat = std.meta.wild_pat(mut b);
+    key_arms.push(std.meta.arm(mut b, wild_key, bool_expr(mut b, false)));
+    let some_body: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Match { scrutinee: key_call, arms: key_arms },
+    );
+    let none_body: std.meta.Expr = bool_expr(mut b, false);
+    let body: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Match {
+            scrutinee: data_call,
+            arms: [
+                std.meta.arm(mut b, none_pat, none_body),
+                std.meta.arm(mut b, some_pat, some_body),
+            ],
+        },
+    );
+    std.meta.Item.Fn {
+        name: "${service}.${fn_name}",
+        params: [param_sig("interaction", named_ty(mut b, u.interaction_def))],
+        return_type: std.meta.push_ty(mut b, std.meta.TyNode.Bool),
+        needs: [],
+        overflow: std.meta.OverflowMode.Default,
+        body,
+    }
+}
+
+/// Generates `layer {T}.Background(move config: discord.Config): discord.BackgroundHandler`:
+/// decode the job's interaction JSON, enter/leave the ambient session, dispatch the command
+/// method, and apply the outcome through `discord.background_*` helpers.
+priv fn emit_background_layer(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    u: CommandDefs,
+    service: str,
+    state_ty: std.meta.Ty,
+) -> std.meta.Item {
+    let job_json: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Field { base: std.meta.param(mut b, 0u32), field: "interaction_json" },
+    );
+    let decode_call: std.meta.Expr = call_fn(mut b, u.fn_background_decode, [read_arg(job_json)]);
+    let malformed_branch: std.meta.Expr = call_fn(mut b, u.fn_log_error, [
+        read_arg(std.meta.str_lit(mut b, "discord: background job has malformed interaction JSON")),
+    ]);
+
+    let enter_call: std.meta.Expr = call_fn(mut b, u.fn_enter_context, [
+        read_arg(local_expr(mut b, "interaction")),
+    ]);
+    let leave_call: std.meta.Expr = call_fn(mut b, u.fn_leave_context, []);
+
+    let dispatch_call: std.meta.Expr = call_item(mut b, ITEM_DISPATCH_COMMAND, [
+        read_arg(local_expr(mut b, "interaction")),
+    ]);
+    let outcome_ty: std.meta.Ty = generic_ty(mut b, u.command_result_def, [state_ty]);
+
+    // Unknown => background_unknown(interaction, config, background_ephemeral(interaction))
+    let unknown_call: std.meta.Expr = call_fn(mut b, u.fn_background_unknown, [
+        read_arg(local_expr(mut b, "interaction")),
+        read_arg(local_expr(mut b, "config")),
+        read_arg(background_ephemeral_expr(mut b)),
+    ]);
+    let unknown_arm: std.meta.MatchArm = std.meta.arm(
+        mut b,
+        variant_pat(mut b, u.command_result_def, "Unknown", []),
+        unknown_call,
+    );
+
+    // Failed => background_fail(interaction, config, background_ephemeral(interaction))
+    let failed_call: std.meta.Expr = call_fn(mut b, u.fn_background_fail, [
+        read_arg(local_expr(mut b, "interaction")),
+        read_arg(local_expr(mut b, "config")),
+        read_arg(background_ephemeral_expr(mut b)),
+    ]);
+    let failed_arm: std.meta.MatchArm = std.meta.arm(
+        mut b,
+        variant_pat(mut b, u.command_result_def, "Failed", []),
+        failed_call,
+    );
+
+    // State { state, ephemeral } => render / validate / save / edit
+    let state_pat: std.meta.Pat = variant_pat(mut b, u.command_result_def, "State", [
+        pat_field(mut b, "state", "state"),
+        pat_field(mut b, "ephemeral", "ephemeral"),
+    ]);
+    let state_body: std.meta.Expr = background_render_state(mut b, u, state_ty, false);
+    let state_arm: std.meta.MatchArm = std.meta.arm(mut b, state_pat, state_body);
+
+    // Update { update, ephemeral } => match update { Render => ..., Deactivate => ..., _ => fail }
+    let update_pat: std.meta.Pat = variant_pat(mut b, u.command_result_def, "Update", [
+        pat_field(mut b, "update", "update"),
+        pat_field(mut b, "ephemeral", "ephemeral"),
+    ]);
+    let render_pat: std.meta.Pat = variant_pat(mut b, u.update_def, "Render", [
+        pat_field(mut b, "state", "state"),
+    ]);
+    let render_body: std.meta.Expr = background_render_state(mut b, u, state_ty, false);
+    let render_arm: std.meta.MatchArm = std.meta.arm(mut b, render_pat, render_body);
+    let deactivate_pat: std.meta.Pat = variant_pat(mut b, u.update_def, "Deactivate", [
+        pat_field(mut b, "state", "state"),
+    ]);
+    let deactivate_body: std.meta.Expr = background_render_state(mut b, u, state_ty, true);
+    let deactivate_arm: std.meta.MatchArm = std.meta.arm(mut b, deactivate_pat, deactivate_body);
+    let update_fallback: std.meta.Expr = call_fn(mut b, u.fn_background_fail, [
+        read_arg(local_expr(mut b, "interaction")),
+        read_arg(local_expr(mut b, "config")),
+        read_arg(local_expr(mut b, "ephemeral")),
+    ]);
+    let update_wild_arm: std.meta.MatchArm = std.meta.arm(mut b, std.meta.wild_pat(mut b), update_fallback);
+    let update_match: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Match {
+            scrutinee: local_expr(mut b, "update"),
+            arms: [render_arm, deactivate_arm, update_wild_arm],
+        },
+    );
+    let update_arm: std.meta.MatchArm = std.meta.arm(mut b, update_pat, update_match);
+
+    let outcome_match: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Match {
+            scrutinee: local_expr(mut b, "outcome"),
+            arms: [unknown_arm, failed_arm, state_arm, update_arm],
+        },
+    );
+    let outcome_let: std.meta.Expr = std.meta.let_expr(
+        mut b,
+        "outcome",
+        outcome_ty,
+        dispatch_call,
+        outcome_match,
+    );
+    let deferred: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Defer { action: leave_call, body: outcome_let },
+    );
+    let some_body: std.meta.Expr = std.meta.block_tail(mut b, [enter_call], deferred);
+    let some_pat: std.meta.Pat = variant_pat(mut b, u.opt_def, "Some", [pat_field(mut b, "value", "interaction")]);
+    let none_pat: std.meta.Pat = variant_pat(mut b, u.opt_def, "None", []);
+    let body: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.Match {
+            scrutinee: decode_call,
+            arms: [
+                std.meta.arm(mut b, none_pat, malformed_branch),
+                std.meta.arm(mut b, some_pat, some_body),
+            ],
+        },
+    );
+
+    std.meta.Item.Layer {
+        name: "${service}.Background",
+        params: [std.meta.ParamSig {
+            name: "config",
+            ty: named_ty(mut b, u.config_def),
+            convention: std.meta.Convention.Move,
+            attrs: [],
+            refined: .None,
+        }],
+        needs: [
+            named_ty(mut b, s.target),
+            named_ty(mut b, u.session_def),
+            named_ty(mut b, u.store_def),
+            named_ty(mut b, u.rest_def),
+            named_ty(mut b, u.clock_def),
+            named_ty(mut b, u.log_def),
+        ],
+        ops: [
+            std.meta.ImplFn { name: "run", overflow: std.meta.OverflowMode.Default, body },
+        ],
+        target: .Some(u.background_handler_def),
+    }
+}
+
+/// Generates `{T}.sync(config: discord.Config, scope: discord.Scope) -> bool`:
+/// `discord.sync(config, {T}.manifest(), scope)`.
+priv fn emit_sync(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    u: CommandDefs,
+    service: str,
+) -> std.meta.Item {
+    let _ = s
+    let manifest_call: std.meta.Expr = call_item(mut b, ITEM_MANIFEST, []);
+    let sync_call: std.meta.Expr = call_fn(mut b, u.fn_sync, [
+        read_arg(local_expr(mut b, "config")),
+        read_arg(manifest_call),
+        read_arg(local_expr(mut b, "scope")),
+    ]);
+    std.meta.Item.Fn {
+        name: "${service}.sync",
+        params: [
+            param_sig("config", named_ty(mut b, u.config_def)),
+            param_sig("scope", named_ty(mut b, u.scope_def)),
+        ],
+        return_type: std.meta.push_ty(mut b, std.meta.TyNode.Bool),
+        needs: [named_ty(mut b, u.client_def)],
+        overflow: std.meta.OverflowMode.Default,
+        body: sync_call,
     }
 }
 
@@ -1938,6 +2289,11 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
     let rest_def: std.meta.Def = std.meta.declared_use(s, "discord.Rest")?
     let clock_def: std.meta.Def = std.meta.declared_use(s, "std.sys.Clock")?
     let log_def: std.meta.Def = std.meta.declared_use(s, "std.Log")?
+    let background_def: std.meta.Def = std.meta.declared_use(s, "discord.Background")?
+    let background_job_def: std.meta.Def = std.meta.declared_use(s, "discord.BackgroundJob")?
+    let background_handler_def: std.meta.Def = std.meta.declared_use(s, "discord.BackgroundHandler")?
+    let scope_def: std.meta.Def = std.meta.declared_use(s, "discord.Scope")?
+    let client_def: std.meta.Def = std.meta.declared_use(s, "http.Client")?
     let fn_preamble: std.meta.Def = std.meta.declared_use(s, "discord.preamble")?
     let fn_enter_context: std.meta.Def = std.meta.declared_use(s, "discord.enter_context")?
     let fn_leave_context: std.meta.Def = std.meta.declared_use(s, "discord.leave_context")?
@@ -1977,9 +2333,20 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
     let fn_autocomplete_data: std.meta.Def = std.meta.declared_use(s, "discord.Interaction.autocomplete_data")?
     let fn_view_validate: std.meta.Def = std.meta.declared_use(s, "discord.View.validate")?
     let fn_reply_pong: std.meta.Def = std.meta.declared_use(s, "discord.Reply.pong")?
+    let fn_reply_defer_message: std.meta.Def = std.meta.declared_use(s, "discord.Reply.defer_message")?
     let fn_reply_to_response: std.meta.Def = std.meta.declared_use(s, "discord.Reply.to_response")?
     let fn_response_text: std.meta.Def = std.meta.declared_use(s, "http.Response.text")?
     let fn_router_add: std.meta.Def = std.meta.declared_use(s, "http.RouterBuilder.add")?
+    let fn_body_bytes: std.meta.Def = std.meta.declared_use(s, "http.Request.body_bytes")?
+    let fn_from_utf8_lossy: std.meta.Def = std.meta.declared_use(s, "std.text.from_utf8_lossy")?
+    let fn_log_error: std.meta.Def = std.meta.declared_use(s, "std.Log.error")?
+    let fn_sync: std.meta.Def = std.meta.declared_use(s, "discord.sync")?
+    let fn_background_decode: std.meta.Def = std.meta.declared_use(s, "discord.background_decode")?
+    let fn_background_render: std.meta.Def = std.meta.declared_use(s, "discord.background_render")?
+    let fn_background_deactivate: std.meta.Def = std.meta.declared_use(s, "discord.background_deactivate")?
+    let fn_background_fail: std.meta.Def = std.meta.declared_use(s, "discord.background_fail")?
+    let fn_background_unknown: std.meta.Def = std.meta.declared_use(s, "discord.background_unknown")?
+    let fn_background_unavailable_response: std.meta.Def = std.meta.declared_use(s, "discord.background_unavailable_response")?
     CommandDefs {
         attr_command,
         attr_render,
@@ -2012,6 +2379,11 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
         rest_def,
         clock_def,
         log_def,
+        background_def,
+        background_job_def,
+        background_handler_def,
+        scope_def,
+        client_def,
         fn_preamble,
         fn_enter_context,
         fn_leave_context,
@@ -2051,9 +2423,20 @@ priv fn load_defs(s: std.meta.Schema) -> CommandDefs fails { std.meta.Refused } 
         fn_autocomplete_data,
         fn_view_validate,
         fn_reply_pong,
+        fn_reply_defer_message,
         fn_reply_to_response,
         fn_response_text,
         fn_router_add,
+        fn_sync,
+        fn_background_decode,
+        fn_background_render,
+        fn_background_deactivate,
+        fn_background_fail,
+        fn_background_unknown,
+        fn_background_unavailable_response,
+        fn_body_bytes,
+        fn_from_utf8_lossy,
+        fn_log_error,
     }
 }
 
@@ -2064,6 +2447,8 @@ priv fn check_reserved_op_names(ops: Vec<std.meta.OpSig>) fails { std.meta.Refus
         if n == "manifest" || n == "view_of" || n == "validate" || n == "view_outcome"
             || n == "invoke_update" || n == "decode_event" || n == "dispatch_command"
             || n == "dispatch_autocomplete" || n == "apply_update" || n == "route" || n == "App"
+            || n == "is_background_command" || n == "background_ephemeral"
+            || n == "Background" || n == "sync"
         {
             fail refuse(n, "operation `${n}` collides with a generated `@derive(discord.Commands)` item")
         }
@@ -2250,7 +2635,27 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
     let item_dispatch_autocomplete: std.meta.Item = emit_dispatch_autocomplete(mut b, s, u.clone(), service, commands, failing_autocomplete)
     let item_apply_update: std.meta.Item = emit_apply_update(mut b, s, u.clone(), service, state_ty)
     let item_route: std.meta.Item = emit_route(mut b, s, u.clone(), service, state_ty, event_ty)
+    let item_is_background: std.meta.Item = emit_background_check(
+        mut b,
+        s,
+        u.clone(),
+        service,
+        "is_background_command",
+        commands,
+        false,
+    )
+    let item_background_ephemeral: std.meta.Item = emit_background_check(
+        mut b,
+        s,
+        u.clone(),
+        service,
+        "background_ephemeral",
+        commands,
+        true,
+    )
     let item_app_layer: std.meta.Item = emit_app_layer(mut b, s, u.clone(), service)
+    let item_background_layer: std.meta.Item = emit_background_layer(mut b, s, u.clone(), service, state_ty)
+    let item_sync: std.meta.Item = emit_sync(mut b, s, u.clone(), service)
 
     let items: Vec<std.meta.Item> = [
         item_manifest,
@@ -2263,7 +2668,11 @@ priv fn build_commands_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
         item_dispatch_autocomplete,
         item_apply_update,
         item_route,
+        item_is_background,
+        item_background_ephemeral,
         item_app_layer,
+        item_background_layer,
+        item_sync,
     ];
     std.meta.items(b, items)
 }
@@ -2315,6 +2724,11 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         Session,
         Store,
         Rest,
+        Background,
+        BackgroundJob,
+        BackgroundHandler,
+        Scope,
+        http.Client,
         std.sys.Clock,
         std.Log,
         std.Option,
@@ -2323,9 +2737,13 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         Interaction.autocomplete_data,
         View.validate,
         Reply.pong,
+        Reply.defer_message,
         Reply.to_response,
         http.Response.text,
         http.RouterBuilder.add,
+        http.Request.body_bytes,
+        std.text.from_utf8_lossy,
+        std.Log.error,
         preamble,
         enter_context,
         leave_context,
@@ -2361,6 +2779,13 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         command_target_message,
         load_component,
         load_modal,
+        sync,
+        background_decode,
+        background_render,
+        background_deactivate,
+        background_fail,
+        background_unknown,
+        background_unavailable_response,
     ],
     outputs: [
         "fn {T}.manifest",
@@ -2373,7 +2798,11 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan {
         "fn {T}.dispatch_autocomplete",
         "fn {T}.apply_update",
         "fn {T}.route",
+        "fn {T}.is_background_command",
+        "fn {T}.background_ephemeral",
         "layer {T}.App",
+        "layer {T}.Background",
+        "fn {T}.sync",
     ],
 )
 pub trait Commands {}
