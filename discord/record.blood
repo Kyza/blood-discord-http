@@ -4,11 +4,13 @@ namespace discord_http
 /// Default idle TTL for a stored view: one hour in nanoseconds.
 pub const DEFAULT_TTL_NS: u64 = 3_600_000_000_000u64
 
-/// Everything the runtime persists for one view: state, last render, memo cache, expiry and
-/// the Discord message it drives.
+/// Everything the runtime persists for one view: state, the UI type that state decodes into,
+/// last render, memo cache, expiry and the Discord message it drives.
 @derive(std.Json, std.Eq)
 pub struct ViewRecord {
     pub view_key: str = ""
+    /// Full type path of the UI state type `state_json` decodes into (e.g. `my_bot.Counter`).
+    pub ui: str = ""
     pub state_json: str = ""
     pub rendered_json: str = ""
     pub memo_json: str = ""
@@ -49,6 +51,7 @@ pub fn ViewRecord.new(view_key: str, state_json: str, now_ns: i64, ttl_ns: u64) 
 pub fn ViewRecord.touch(record: ViewRecord, now_ns: i64, ttl_ns: u64) -> ViewRecord {
     ViewRecord {
         view_key: record.view_key.clone(),
+        ui: record.ui.clone(),
         state_json: record.state_json.clone(),
         rendered_json: record.rendered_json.clone(),
         memo_json: record.memo_json.clone(),

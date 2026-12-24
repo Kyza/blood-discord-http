@@ -1,0 +1,166 @@
+/// Tests for the ambient `discord_http.Settings` service and its `Fixed`, `Env`, `Toml`, `Json`
+/// and `File` layers (each reads its config once at provide time).
+namespace discord_http
+
+priv const SETTINGS_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv const SETTINGS_TOML: str = "public_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\napplication_id = \"222\"\nbot_token = \"bot-token\"\nendpoint_path = \"/hook\"\nview_ttl_ns = 1234\n\n[strings]\nexpired = \"gone\"\n"
+
+priv const SETTINGS_JSON: str = r#"{"public_key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","application_id":"333","bot_token":"json-token","endpoint_path":"/json","view_ttl_ns":4321,"strings":{"expired":"json gone"}}"#
+
+priv fn settings_config() -> Config {
+    Config {
+        public_key: PublicKey { key: std.crypto.ed25519_public([7u8; 32]) },
+        application_id: "444",
+        bot_token: "fixed-token",
+    }
+}
+
+test "Settings.Fixed answers the fixed config from every config() call" {
+    let expected: Config = settings_config()
+    provide { Settings = Settings.Fixed(settings_config()) } {
+        let first: Config = discord_http.config()
+        assert first.application_id == "444"
+        assert first.bot_token == "fixed-token"
+        assert first.endpoint_path == "/"
+        assert first.view_ttl_ns == DEFAULT_TTL_NS
+        assert first.public_key == expected.public_key
+        let second: Config = Settings.current()
+        assert second.application_id == "444"
+    }
+}
+
+test "Settings.Env reads the environment once at provide time" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_PUBLIC_KEY", SETTINGS_KEY)
+        std.sys.Env.Test.set("DISCORD_APPLICATION_ID", "555")
+        std.sys.Env.Test.set("DISCORD_BOT_TOKEN", "env-token")
+        provide { Settings = Settings.Env } {
+            std.sys.Env.Test.set("DISCORD_APPLICATION_ID", "999")
+            std.sys.Env.Test.set("DISCORD_BOT_TOKEN", "changed")
+            let config: Config = discord_http.config()
+            assert config.application_id == "555"
+            assert config.bot_token == "env-token"
+            assert config.public_key == PublicKey.from_hex(SETTINGS_KEY)?
+        }
+    }
+}
+
+test "Settings.Env fails at provide time with ConfigError" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.unset("DISCORD_PUBLIC_KEY")
+        let failed: bool = try {
+            provide { Settings = Settings.Env } {
+                let _ = discord_http.config()
+                false
+            }
+        } catch {
+            ConfigError.Missing { .. } => true,
+            ConfigError.InvalidPublicKey { .. }
+            | ConfigError.MalformedToml { .. }
+            | ConfigError.MalformedJson { .. }
+            | ConfigError.InvalidField { .. } => false,
+        }
+        assert failed
+    }
+}
+
+test "Settings.Toml parses the document at provide time" {
+    provide { Settings = Settings.Toml(SETTINGS_TOML.clone()) } {
+        let config: Config = discord_http.config()
+        assert config.application_id == "222"
+        assert config.bot_token == "bot-token"
+        assert config.endpoint_path == "/hook"
+        assert config.view_ttl_ns == 1234u64
+        assert config.strings.expired == "gone"
+        assert config.public_key == PublicKey.from_hex(SETTINGS_KEY)?
+    }
+    let failed: bool = try {
+        provide { Settings = Settings.Toml("public_key = [") } {
+            let _ = discord_http.config()
+            false
+        }
+    } catch {
+        ConfigError.MalformedToml { .. } => true,
+        ConfigError.Missing { .. }
+        | ConfigError.InvalidPublicKey { .. }
+        | ConfigError.MalformedJson { .. }
+        | ConfigError.InvalidField { .. } => false,
+    }
+    assert failed
+}
+
+test "Settings.Json parses the document at provide time" {
+    provide { Settings = Settings.Json(SETTINGS_JSON.clone()) } {
+        let config: Config = discord_http.config()
+        assert config.application_id == "333"
+        assert config.bot_token == "json-token"
+        assert config.endpoint_path == "/json"
+        assert config.view_ttl_ns == 4321u64
+        assert config.strings.expired == "json gone"
+        assert config.public_key == PublicKey.from_hex(SETTINGS_KEY)?
+    }
+    let failed: bool = try {
+        provide { Settings = Settings.Json("{\"application_id\":\"222\"}") } {
+            let _ = discord_http.config()
+            false
+        }
+    } catch {
+        ConfigError.Missing { .. } => true,
+        ConfigError.InvalidPublicKey { .. }
+        | ConfigError.MalformedToml { .. }
+        | ConfigError.MalformedJson { .. }
+        | ConfigError.InvalidField { .. } => false,
+    }
+    assert failed
+}
+
+test "Settings.File reads the file once at provide time (TOML default, JSON for .json)" {
+    provide { std.sys.MemFs } {
+        try { std.sys.Fs.write("/bot.toml", std.bytes.of_str(SETTINGS_TOML))? } catch { _ => assert false }
+        try { std.sys.Fs.write("/bot.json", std.bytes.of_str(SETTINGS_JSON))? } catch { _ => assert false }
+        provide { Settings = Settings.File("/bot.toml") } {
+            try { std.sys.Fs.write("/bot.toml", std.bytes.of_str(SETTINGS_TOML))? } catch { _ => assert false }
+            let config: Config = discord_http.config()
+            assert config.application_id == "222"
+            assert config.endpoint_path == "/hook"
+        }
+        provide { Settings = Settings.File("/bot.json") } {
+            let config: Config = discord_http.config()
+            assert config.application_id == "333"
+            assert config.endpoint_path == "/json"
+        }
+
+        let missing: bool = try {
+            provide { Settings = Settings.File("/missing.toml") } {
+                let _ = discord_http.config()
+                false
+            }
+        } catch {
+            std.sys.IoError { .. } => true,
+            ConfigError.Missing { .. }
+            | ConfigError.InvalidPublicKey { .. }
+            | ConfigError.MalformedToml { .. }
+            | ConfigError.MalformedJson { .. }
+            | ConfigError.InvalidField { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        assert missing
+
+        try { std.sys.Fs.write("/bad.toml", std.bytes.of_str("application_id = \"222\""))? } catch { _ => assert false }
+        let missing_key: bool = try {
+            provide { Settings = Settings.File("/bad.toml") } {
+                let _ = discord_http.config()
+                false
+            }
+        } catch {
+            ConfigError.Missing { .. } => true,
+            ConfigError.InvalidPublicKey { .. }
+            | ConfigError.MalformedToml { .. }
+            | ConfigError.MalformedJson { .. }
+            | ConfigError.InvalidField { .. } => false,
+            std.sys.IoError { .. } | std.Malformed { .. } => false,
+        }
+        assert missing_key
+    }
+}

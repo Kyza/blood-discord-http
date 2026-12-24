@@ -1,7 +1,7 @@
 /// Tests for the Components V2 view builder, JSON serialization and validation.
 namespace discord_http
 
-@derive(Copy)
+@derive(Copy, discord_http.Event)
 priv enum TestEvent {
     Inc,
     Dec,
@@ -19,29 +19,6 @@ priv enum TestEvent {
     Submit,
     Explain,
     Input,
-}
-
-impl Event for TestEvent {
-    fn code(a: Self) -> str {
-        match a {
-            .Inc => "Inc",
-            .Dec => "Dec",
-            .Accept => "Accept",
-            .Decline => "Decline",
-            .Pick => "Pick",
-            .User => "User",
-            .Role => "Role",
-            .Mentionable => "Mentionable",
-            .Channel => "Channel",
-            .Mute => "Mute",
-            .Warn => "Warn",
-            .Kick => "Kick",
-            .Ban => "Ban",
-            .Submit => "Submit",
-            .Explain => "Explain",
-            .Input => "Input",
-        }
-    }
 }
 
 priv fn texts(n: u64) -> Vec<Component> {

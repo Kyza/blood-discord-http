@@ -201,6 +201,7 @@ function stateOf(recordJson) {
   assert.ok(res.text.includes('"custom_id":"1001:Rename"'));
   assert.equal(kv.map.has("1001"), true);
   assert.equal(stateOf(kv.map.get("1001")).Counter.count, 5);
+  assert.equal(JSON.parse(kv.map.get("1001")).ui, "counter_workers.CounterState");
   assert.equal(kv.ops[kv.ops.length - 1].op, "put");
   log("2 /counter start=5", res, [
     `kv ops: ${JSON.stringify(kv.ops)}`,
@@ -301,6 +302,7 @@ function stateOf(recordJson) {
     "4005",
     JSON.stringify({
       view_key: "4005",
+      ui: "counter_workers.CounterState",
       state_json: JSON.stringify({ Counter: { title: "Old", count: 1 } }),
       rendered_json: "[]",
       memo_json: "",

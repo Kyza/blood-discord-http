@@ -2,7 +2,8 @@
 /// dispatch, view rendering, state persistence, view diffing and effect application.
 ///
 /// The generated code (from `@derive(discord_http.Commands)`) supplies the typed glue for the user's
-/// service: it dispatches commands, decodes events and calls `view`/`update`. The runtime owns
+/// service: it dispatches commands, routes component/modal events to the UI type named by
+/// `ViewRecord.ui` and calls `discord_http.ui_view` / `discord_http.ui_update`. The runtime owns
 /// everything generic: HTTP responses, the `ViewRecord` lifecycle, and the `Update<S>` effects.
 namespace discord_http
 
@@ -22,26 +23,6 @@ pub enum Preamble {
     Interaction { interaction: Interaction },
 }
 
-/// What a user `view` call returned.
-pub enum ViewOutcome {
-    Ok { view: View },
-    Failed,
-}
-
-/// What a user `update` call returned.
-pub enum UpdateOutcome<S> {
-    Ok { update: Update<S> },
-    Failed,
-}
-
-/// The outcome of generated command dispatch.
-pub enum CommandResult<S> {
-    Unknown,
-    State { state: S, ephemeral: bool },
-    Update { update: Update<S>, ephemeral: bool },
-    Failed,
-}
-
 /// The outcome of generated autocomplete dispatch.
 pub enum AutocompleteResult {
     Unknown,
@@ -58,33 +39,15 @@ pub struct EventField {
     pub bool_value: bool = false
 }
 
-/// The interaction payload handed to a generated event decoder.
+/// The interaction payload handed to `Ui.update` and generated event decoders.
 pub struct EventInput {
     pub custom_id: str = ""
+    /// The event code: the part of `custom_id` after its first `:` (`""` when absent).
+    pub code: str = ""
     pub component_type: u64 = 0
     pub values: Vec<str> = []
     pub resolved_json: str = ""
     pub fields: Vec<EventField> = []
-}
-
-/// The loaded view record and decoded state for a component or modal interaction.
-pub enum ViewLoad<S> {
-    Loaded {
-        view_key: str,
-        code: str,
-        record: ViewRecord,
-        state: S,
-        input: EventInput,
-    },
-    Expired,
-    Failed,
-}
-
-/// The state loaded from a stored record.
-priv enum StateLoad<S> {
-    Loaded { record: ViewRecord, state: S },
-    Expired,
-    Failed,
 }
 
 // ── Clock and canned responses ───────────────────────────────────────────────────────────────
@@ -637,79 +600,64 @@ pub fn decode_state<S: std.Json>(state_json: str) -> Option<S> {
     }
 }
 
-/// Loads and decodes the stored view for `view_key`.
-priv fn load_state<S: std.Json>(view_key: str, now: i64) -> StateLoad<S> needs { Store } {
-    match Store.load_record(view_key, now) {
-        .None => StateLoad.Expired,
-        .Some(record) => match decode_state<S>(record.state_json.clone()) {
-            .Some(state) => StateLoad.Loaded { record, state },
-            .None => StateLoad.Failed,
-        },
-    }
-}
-
-/// Parses a component interaction's custom id and loads its stored state.
-/// shortcut: a missing record and an expired record answer the same `Expired` outcome.
-pub fn load_component<S: std.Json>(interaction: Interaction) -> ViewLoad<S> needs { Store, std.sys.Clock } {
+/// Builds the `EventInput` of a MESSAGE_COMPONENT interaction from its `data` (`custom_id`,
+/// `code`, `component_type`, `values`, `resolved_json`); `None` when it has no component data.
+pub fn component_event_input(interaction: Interaction) -> Option<EventInput> {
     match interaction.component_data() {
         .Some(cd) => {
-            let (view_key, code) = split_custom_id(cd.custom_id)
-            let now: i64 = now_ns()
-            match load_state<S>(view_key.clone(), now) {
-                .Expired => ViewLoad.Expired,
-                .Failed => ViewLoad.Failed,
-                .Loaded { record, state } => {
-                    let input: EventInput = EventInput {
-                        custom_id: cd.custom_id.clone(),
-                        component_type: cd.component_type,
-                        values: cd.values.clone(),
-                        resolved_json: resolved_json_of(cd.resolved),
-                        fields: [],
-                    }
-                    ViewLoad.Loaded { view_key, code, record, state, input }
-                }
-            }
+            let (_view_key, code) = split_custom_id(cd.custom_id)
+            .Some(EventInput {
+                custom_id: cd.custom_id.clone(),
+                code,
+                component_type: cd.component_type,
+                values: cd.values.clone(),
+                resolved_json: resolved_json_of(cd.resolved),
+                fields: [],
+            })
         }
-        .None => ViewLoad.Failed,
+        .None => .None,
     }
 }
 
-/// Parses a modal submit's custom id and component fields and loads its stored state.
-pub fn load_modal<S: std.Json>(interaction: Interaction) -> ViewLoad<S> needs { Store, std.sys.Clock } {
+/// Builds the `EventInput` of a MODAL_SUBMIT interaction from its `data` (`custom_id`, `code`,
+/// collected modal `fields`, `resolved_json`); `None` when it has no modal submit data.
+pub fn modal_event_input(interaction: Interaction) -> Option<EventInput> {
     match interaction.modal_submit_data() {
         .Some(md) => {
             let (view_key, code) = split_custom_id(md.custom_id)
-            let now: i64 = now_ns()
-            match load_state<S>(view_key.clone(), now) {
-                .Expired => ViewLoad.Expired,
-                .Failed => ViewLoad.Failed,
-                .Loaded { record, state } => {
-                    let fields: Vec<EventField> = collect_modal_fields(md.components, view_key)
-                    let input: EventInput = EventInput {
-                        custom_id: md.custom_id.clone(),
-                        component_type: 0u64,
-                        values: [],
-                        resolved_json: resolved_json_of(md.resolved),
-                        fields,
-                    }
-                    ViewLoad.Loaded { view_key, code, record, state, input }
-                }
-            }
+            let fields: Vec<EventField> = collect_modal_fields(md.components, view_key)
+            .Some(EventInput {
+                custom_id: md.custom_id.clone(),
+                code,
+                component_type: 0u64,
+                values: [],
+                resolved_json: resolved_json_of(md.resolved),
+                fields,
+            })
         }
-        .None => ViewLoad.Failed,
+        .None => .None,
     }
+}
+
+/// Loads the stored record for the view key of `input`'s `custom_id` at the current clock;
+/// `None` when the record is missing or expired.
+/// shortcut: a missing record and an expired record answer the same `None`.
+pub fn load_input_record(input: EventInput) -> Option<ViewRecord> needs { Store, std.sys.Clock } {
+    let (view_key, _code) = split_custom_id(input.custom_id)
+    Store.load_record(view_key, now_ns())
 }
 
 // ── Record helpers ────────────────────────────────────────────────────────────────────────
 
-/// Saves `state` into the stored record (creating one when `record` is `None`), keeping the last
-/// rendered JSON. Used by effects that change state without re-rendering (`Reply`, `Followup`,
-/// `OpenModal`).
+/// Saves `state` into the stored record (creating one when `record` is `None`), tagging it
+/// with the UI type `ui` and keeping the last rendered JSON. Used by effects that change state
+/// without re-rendering (`Reply`, `Followup`, `OpenModal`).
 pub fn save_state<S: std.Json>(
     interaction: Interaction,
     config: Config,
     record: Option<ViewRecord>,
     state: S,
+    ui: str,
 ) needs { Store, std.sys.Clock } {
     let now: i64 = now_ns()
     let state_json: str = std.json.encode<S>(state)
@@ -717,6 +665,7 @@ pub fn save_state<S: std.Json>(
         .Some(rec) => {
             let touched: ViewRecord = rec.touch(now, config.view_ttl_ns)
             let saved: ViewRecord = touched
+            saved.ui = ui.clone()
             saved.state_json = state_json
             Store.save_record(saved.view_key, saved, now, config.view_ttl_ns)
         }
@@ -724,6 +673,7 @@ pub fn save_state<S: std.Json>(
             let view_key: str = interaction.id.clone()
             let rec: ViewRecord = ViewRecord.new(view_key, state_json, now, config.view_ttl_ns)
             let saved: ViewRecord = rec
+            saved.ui = ui.clone()
             saved.channel_id = interaction_channel_id(interaction)
             Store.save_record(view_key, saved, now, config.view_ttl_ns)
         }
@@ -761,21 +711,61 @@ pub fn interaction_from_message(interaction: Interaction) -> bool {
 
 // ── Effects ────────────────────────────────────────────────────────────────────────────────
 
-/// Renders the initial type 4 reply for a command: validates, saves a fresh record with
-/// `state_json` and `rendered_json`, and responds with the components and flags.
-/// `ephemeral` is the command's `ephemeral` attribute.
-pub fn initial_response<S: std.Json>(
+/// Renders the initial type 4 reply for a command: validates, saves a fresh record tagged with
+/// the UI type `ui`, and responds with the components and flags. `ephemeral` is the command's
+/// `ephemeral` attribute.
+pub fn initial_response<S: std.Json + Ui>(
     interaction: Interaction,
     config: Config,
     state: S,
-    view_outcome: ViewOutcome,
+    ui: str,
     ephemeral: bool,
 ) -> http.Response needs { Store, std.sys.Clock, std.Log } {
-    match view_outcome {
-        .Failed => failed_response(config),
-        .Ok { view } => {
-            let v: View = if ephemeral { view.clone().ephemeral(true) } else { view.clone() }
-            let view_key: str = interaction.id.clone()
+    let view: View = ui_view<S>(state)
+    let v: View = if ephemeral { view.clone().ephemeral(true) } else { view.clone() }
+    let view_key: str = interaction.id.clone()
+    let violations: Vec<Violation> = v.validate(view_key)
+    if violations.len() != 0u64 {
+        log_violations(violations)
+        return invalid_view_response(config)
+    }
+    let now: i64 = now_ns()
+    let rendered: str = v.components_json(view_key)
+    let state_json: str = std.json.encode<S>(state)
+    let record: ViewRecord = ViewRecord {
+        view_key: view_key.clone(),
+        ui: ui.clone(),
+        state_json,
+        rendered_json: rendered,
+        memo_json: "",
+        created_ns: now,
+        updated_ns: now,
+        expires_at_ns: view_expiry_ns(now, config.view_ttl_ns),
+        message_id: "",
+        channel_id: interaction_channel_id(interaction),
+        closed: false,
+    }
+    Store.save_record(view_key, record, now, config.view_ttl_ns)
+    view_reply(v, view_key).to_response()
+}
+
+/// Applies `Update.Render`: re-renders from `state`; on an existing message answers type 7 only
+/// when the rendered components changed and type 6 otherwise; saves the record either way.
+pub fn apply_render<S: std.Json + Ui>(
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    state: S,
+    ui: str,
+    ephemeral: bool,
+) -> http.Response needs { Store, std.sys.Clock, std.Log } {
+    let view: View = ui_view<S>(state)
+    let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
+    let v: View = if make_ephemeral { view.clone().ephemeral(true) } else { view.clone() }
+    match record {
+        .None => initial_response<S>(interaction, config, state, ui, make_ephemeral),
+        .Some(rec) => {
+            let view_key: str = rec.view_key.clone()
             let violations: Vec<Violation> = v.validate(view_key)
             if violations.len() != 0u64 {
                 log_violations(violations)
@@ -783,73 +773,27 @@ pub fn initial_response<S: std.Json>(
             }
             let now: i64 = now_ns()
             let rendered: str = v.components_json(view_key)
-            let state_json: str = std.json.encode<S>(state)
-            let record: ViewRecord = ViewRecord {
-                view_key: view_key.clone(),
-                state_json,
-                rendered_json: rendered,
-                memo_json: "",
-                created_ns: now,
-                updated_ns: now,
-                expires_at_ns: view_expiry_ns(now, config.view_ttl_ns),
-                message_id: "",
-                channel_id: interaction_channel_id(interaction),
-                closed: false,
+            let changed: bool = rendered != rec.rendered_json
+            let touched: ViewRecord = rec.touch(now, config.view_ttl_ns)
+            let saved: ViewRecord = touched
+            saved.ui = ui.clone()
+            saved.state_json = std.json.encode<S>(state)
+            if changed {
+                saved.rendered_json = rendered.clone()
             }
-            Store.save_record(view_key, record, now, config.view_ttl_ns)
-            view_reply(v, view_key).to_response()
-        }
-    }
-}
-
-/// Applies `Update.Render`: re-renders from `state`; on an existing message answers type 7 only
-/// when the rendered components changed and type 6 otherwise; saves the record either way.
-pub fn apply_render<S: std.Json>(
-    interaction: Interaction,
-    config: Config,
-    record: Option<ViewRecord>,
-    state: S,
-    view_outcome: ViewOutcome,
-    ephemeral: bool,
-) -> http.Response needs { Store, std.sys.Clock, std.Log } {
-    match view_outcome {
-        .Failed => failed_response(config),
-        .Ok { view } => {
-            let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
-            let v: View = if make_ephemeral { view.clone().ephemeral(true) } else { view.clone() }
-            match record {
-                .None => initial_response<S>(interaction, config, state, ViewOutcome.Ok { view: v }, false),
-                .Some(rec) => {
-                    let view_key: str = rec.view_key.clone()
-                    let violations: Vec<Violation> = v.validate(view_key)
-                    if violations.len() != 0u64 {
-                        log_violations(violations)
-                        return invalid_view_response(config)
-                    }
-                    let now: i64 = now_ns()
-                    let rendered: str = v.components_json(view_key)
-                    let changed: bool = rendered != rec.rendered_json
-                    let touched: ViewRecord = rec.touch(now, config.view_ttl_ns)
-                    let saved: ViewRecord = touched
-                    saved.state_json = std.json.encode<S>(state)
-                    if changed {
-                        saved.rendered_json = rendered.clone()
-                    }
-                    if saved.channel_id == "" {
-                        saved.channel_id = interaction_channel_id(interaction)
-                    }
-                    if saved.message_id == "" {
-                        saved.message_id = interaction_message_id(interaction)
-                    }
-                    Store.save_record(view_key, saved, now, config.view_ttl_ns)
-                    if !interaction_from_message(interaction) {
-                        view_reply(v, view_key).to_response()
-                    } else if changed {
-                        view_update(v, view_key).to_response()
-                    } else {
-                        Reply.defer_update().to_response()
-                    }
-                }
+            if saved.channel_id == "" {
+                saved.channel_id = interaction_channel_id(interaction)
+            }
+            if saved.message_id == "" {
+                saved.message_id = interaction_message_id(interaction)
+            }
+            Store.save_record(view_key, saved, now, config.view_ttl_ns)
+            if !interaction_from_message(interaction) {
+                view_reply(v, view_key).to_response()
+            } else if changed {
+                view_update(v, view_key).to_response()
+            } else {
+                Reply.defer_update().to_response()
             }
         }
     }
@@ -857,60 +801,55 @@ pub fn apply_render<S: std.Json>(
 
 /// Applies `Update.Deactivate`: re-renders with every interactive component disabled and drops
 /// the stored state.
-pub fn apply_deactivate<S: std.Json>(
+pub fn apply_deactivate<S: std.Json + Ui>(
     interaction: Interaction,
     config: Config,
     record: Option<ViewRecord>,
     state: S,
-    view_outcome: ViewOutcome,
     ephemeral: bool,
 ) -> http.Response needs { Store, std.Log } {
-    let _ = state
-    match view_outcome {
-        .Failed => failed_response(config),
-        .Ok { view } => {
-            let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
-            let disabled_view: View = view.clone().disable_interactive()
-            let v: View = if make_ephemeral { disabled_view.ephemeral(true) } else { disabled_view }
-            match record {
-                .None => {
-                    let view_key: str = interaction.id.clone()
-                    let violations: Vec<Violation> = v.validate(view_key)
-                    if violations.len() != 0u64 {
-                        return invalid_view_response(config)
-                    }
-                    view_reply(v, view_key).to_response()
-                }
-                .Some(rec) => {
-                    let view_key: str = rec.view_key.clone()
-                    let violations: Vec<Violation> = v.validate(view_key)
-                    if violations.len() != 0u64 {
-                        log_violations(violations)
-                        return invalid_view_response(config)
-                    }
-                    let rendered: str = v.components_json(view_key)
-                    let changed: bool = rendered != rec.rendered_json
-                    Store.delete_record(view_key)
-                    if !interaction_from_message(interaction) {
-                        view_reply(v, view_key).to_response()
-                    } else if changed {
-                        view_update(v, view_key).to_response()
-                    } else {
-                        Reply.defer_update().to_response()
-                    }
-                }
+    let view: View = ui_view<S>(state)
+    let make_ephemeral: bool = ephemeral || interaction_is_ephemeral(interaction)
+    let disabled_view: View = view.clone().disable_interactive()
+    let v: View = if make_ephemeral { disabled_view.ephemeral(true) } else { disabled_view }
+    match record {
+        .None => {
+            let view_key: str = interaction.id.clone()
+            let violations: Vec<Violation> = v.validate(view_key)
+            if violations.len() != 0u64 {
+                return invalid_view_response(config)
+            }
+            view_reply(v, view_key).to_response()
+        }
+        .Some(rec) => {
+            let view_key: str = rec.view_key.clone()
+            let violations: Vec<Violation> = v.validate(view_key)
+            if violations.len() != 0u64 {
+                log_violations(violations)
+                return invalid_view_response(config)
+            }
+            let rendered: str = v.components_json(view_key)
+            let changed: bool = rendered != rec.rendered_json
+            Store.delete_record(view_key)
+            if !interaction_from_message(interaction) {
+                view_reply(v, view_key).to_response()
+            } else if changed {
+                view_update(v, view_key).to_response()
+            } else {
+                Reply.defer_update().to_response()
             }
         }
     }
 }
 
-/// Applies `Update.OpenModal`: validates the modal, saves state, answers type 9.
+/// Applies `Update.OpenModal`: validates the modal, saves state tagged with `ui`, answers type 9.
 pub fn apply_modal<S: std.Json>(
     interaction: Interaction,
     config: Config,
     record: Option<ViewRecord>,
     state: S,
     modal: Modal,
+    ui: str,
 ) -> http.Response needs { Store, std.sys.Clock, std.Log } {
     let view_key: str = match record {
         .Some(rec) => rec.view_key.clone(),
@@ -928,6 +867,7 @@ pub fn apply_modal<S: std.Json>(
         .None => ViewRecord.new(view_key, "", now, config.view_ttl_ns),
     }
     let saved: ViewRecord = base.touch(now, config.view_ttl_ns)
+    saved.ui = ui.clone()
     saved.state_json = state_json
     if saved.channel_id == "" {
         saved.channel_id = interaction_channel_id(interaction)
@@ -936,21 +876,22 @@ pub fn apply_modal<S: std.Json>(
     Reply.for_modal(modal, view_key).to_response()
 }
 
-/// Applies `Update.Reply`: saves state and answers with `reply` (type 4).
+/// Applies `Update.Reply`: saves state tagged with `ui` and answers with `reply` (type 4).
 pub fn apply_reply<S: std.Json>(
     interaction: Interaction,
     config: Config,
     record: Option<ViewRecord>,
     state: S,
     reply: Reply,
+    ui: str,
 ) -> http.Response needs { Store, std.sys.Clock } {
-    save_state<S>(interaction, config, record, state)
+    save_state<S>(interaction, config, record, state, ui)
     reply.to_response()
 }
 
-/// Applies `Update.Followup`: saves state, sends `reply` as a followup through the interaction
-/// token (`discord_http.Rest`), then answers type 6 for a component/modal or type 5 for a command.
-/// A failed REST send answers ephemeral `config.strings.failed`.
+/// Applies `Update.Followup`: saves state tagged with `ui`, sends `reply` as a followup through
+/// the interaction token (`discord_http.Rest`), then answers type 6 for a component/modal or
+/// type 5 for a command. A failed REST send answers ephemeral `config.strings.failed`.
 pub fn apply_followup<S: std.Json>(
     interaction: Interaction,
     config: Config,
@@ -958,8 +899,9 @@ pub fn apply_followup<S: std.Json>(
     state: S,
     reply: Reply,
     ephemeral: bool,
+    ui: str,
 ) -> http.Response needs { Store, Rest, std.sys.Clock, std.Log } {
-    save_state<S>(interaction, config, record, state)
+    save_state<S>(interaction, config, record, state, ui)
     let payload: str = Reply.message_payload_json(reply)
     let files: Vec<FileUpload> = Reply.files(reply)
     let ok: bool = if files.len() != 0u64 {
@@ -974,6 +916,27 @@ pub fn apply_followup<S: std.Json>(
         Reply.defer_update().to_response()
     } else {
         Reply.defer_message(ephemeral).to_response()
+    }
+}
+
+/// Applies an `Update<S>` (from a command or a `Ui.update`) to the runtime: `Render` re-renders,
+/// `OpenModal` answers type 9, `Reply` answers type 4, `Followup` posts to the interaction
+/// webhook, `Deactivate` disables the view and drops the record. `ui` is the UI type tag stored
+/// on the record; `ephemeral` is the command's `ephemeral` attribute.
+pub fn apply_ui_update<S: std.Json + Ui>(
+    update: Update<S>,
+    interaction: Interaction,
+    config: Config,
+    record: Option<ViewRecord>,
+    ephemeral: bool,
+    ui: str,
+) -> http.Response needs { Store, Rest, std.sys.Clock, std.Log } {
+    match update {
+        .Render { state } => apply_render<S>(interaction, config, record, state, ui, ephemeral),
+        .OpenModal { state, modal } => apply_modal<S>(interaction, config, record, state, modal, ui),
+        .Reply { state, reply } => apply_reply<S>(interaction, config, record, state, reply, ui),
+        .Followup { state, reply } => apply_followup<S>(interaction, config, record, state, reply, ephemeral, ui),
+        .Deactivate { state } => apply_deactivate<S>(interaction, config, record, state, ephemeral),
     }
 }
 

@@ -144,79 +144,88 @@ pub fn background_unknown(
 }
 
 /// Renders the view for a background command, validates it under the interaction id as the view
-/// key, saves the view record, and edits the original response with the rendered components.
-/// A failed view edits with `config.strings.failed`; an invalid view logs its violations and
-/// edits with `config.strings.invalid_view`.
-pub fn background_render<S: std.Json>(
+/// key, saves the view record tagged with the UI type `ui`, and edits the original response with
+/// the rendered components. An invalid view logs its violations and edits with
+/// `config.strings.invalid_view`.
+pub fn background_render<S: std.Json + Ui>(
     interaction: Interaction,
     config: Config,
     state: S,
-    view_outcome: ViewOutcome,
+    ui: str,
     ephemeral: bool,
 ) needs { Store, Rest, std.sys.Clock, std.Log } {
-    background_finish<S>(interaction, config, state, view_outcome, ephemeral, false)
+    background_finish<S>(interaction, config, state, ui, ephemeral, false)
 }
 
 /// Like [[background_render]] for `Update.Deactivate`: re-renders with every interactive
 /// component disabled and drops the stored view state.
-pub fn background_deactivate<S: std.Json>(
+pub fn background_deactivate<S: std.Json + Ui>(
     interaction: Interaction,
     config: Config,
     state: S,
-    view_outcome: ViewOutcome,
     ephemeral: bool,
 ) needs { Store, Rest, std.sys.Clock, std.Log } {
-    background_finish<S>(interaction, config, state, view_outcome, ephemeral, true)
+    background_finish<S>(interaction, config, state, "", ephemeral, true)
 }
 
-priv fn background_finish<S: std.Json>(
+/// Applies an `Update<S>` returned by a background command: `Render` and `Deactivate` render/edit
+/// the original; every other effect (`OpenModal`, `Reply`, `Followup`) is a failure.
+pub fn background_apply_update<S: std.Json + Ui>(
+    update: Update<S>,
+    interaction: Interaction,
+    config: Config,
+    ui: str,
+    ephemeral: bool,
+) needs { Store, Rest, std.sys.Clock, std.Log } {
+    match update {
+        .Render { state } => background_render<S>(interaction, config, state, ui, ephemeral),
+        .Deactivate { state } => background_deactivate<S>(interaction, config, state, ephemeral),
+        _ => background_fail(interaction, config, ephemeral),
+    }
+}
+
+priv fn background_finish<S: std.Json + Ui>(
     interaction: Interaction,
     config: Config,
     state: S,
-    view_outcome: ViewOutcome,
+    ui: str,
     ephemeral: bool,
     deactivate: bool,
 ) needs { Store, Rest, std.sys.Clock, std.Log } {
-    match view_outcome {
-        .Failed => {
-            std.Log.error("discord: background view failed; editing the original with config.strings.failed")
-            background_edit_text(interaction, config, config.strings.failed, ephemeral)
+    let view: View = ui_view<S>(state)
+    let view_key: str = interaction.id.clone()
+    let v: View = if deactivate { view.clone().disable_interactive() } else { view.clone() }
+    let violations: Vec<Violation> = v.validate(view_key)
+    if violations.len() != 0u64 {
+        log_violations(violations)
+        std.Log.error("discord: background view violates Discord limits; editing the original with config.strings.invalid_view")
+        background_edit_text(interaction, config, config.strings.invalid_view, ephemeral)
+        return
+    }
+    let now: i64 = now_ns()
+    let rendered: str = v.components_json(view_key)
+    if deactivate {
+        Store.delete_record(view_key)
+    } else {
+        let record: ViewRecord = ViewRecord {
+            view_key: view_key.clone(),
+            ui: ui.clone(),
+            state_json: std.json.encode<S>(state),
+            rendered_json: rendered,
+            memo_json: "",
+            created_ns: now,
+            updated_ns: now,
+            expires_at_ns: view_expiry_ns(now, config.view_ttl_ns),
+            message_id: "",
+            channel_id: interaction_channel_id(interaction),
+            closed: false,
         }
-        .Ok { view } => {
-            let view_key: str = interaction.id.clone()
-            let v: View = if deactivate { view.clone().disable_interactive() } else { view.clone() }
-            let violations: Vec<Violation> = v.validate(view_key)
-            if violations.len() != 0u64 {
-                log_violations(violations)
-                std.Log.error("discord: background view violates Discord limits; editing the original with config.strings.invalid_view")
-                background_edit_text(interaction, config, config.strings.invalid_view, ephemeral)
-                return
-            }
-            let now: i64 = now_ns()
-            let rendered: str = v.components_json(view_key)
-            if deactivate {
-                Store.delete_record(view_key)
-            } else {
-                let record: ViewRecord = ViewRecord {
-                    view_key: view_key.clone(),
-                    state_json: std.json.encode<S>(state),
-                    rendered_json: rendered,
-                    memo_json: "",
-                    created_ns: now,
-                    updated_ns: now,
-                    expires_at_ns: view_expiry_ns(now, config.view_ttl_ns),
-                    message_id: "",
-                    channel_id: interaction_channel_id(interaction),
-                    closed: false,
-                }
-                Store.save_record(view_key, record, now, config.view_ttl_ns)
-            }
-            let payload: str = background_view_payload(v, view_key)
-            let ok: bool = Rest.edit_original(config.application_id, interaction.token, payload)
-            if !ok {
-                std.Log.error("discord: background edit_original failed")
-            }
-        }
+        Store.save_record(view_key, record, now, config.view_ttl_ns)
+    }
+    let payload: str = background_view_payload(v, view_key)
+    let ok: bool = Rest.edit_original(config.application_id, interaction.token, payload)
+    if !ok {
+        std.Log.error("discord: background edit_original failed")
     }
 }
 

@@ -9,9 +9,15 @@ pub struct ManifestState {
     pub value: str = "",
 }
 
-@derive(Copy, discord_http.Event, std.Json, std.Eq)
-pub enum ManifestEvent {
-    Noop,
+impl discord_http.Ui for ManifestState {
+    fn view(state: ManifestState) -> discord_http.View {
+        discord_http.view().text(state.value)
+    }
+
+    fn update(state: ManifestState, input: discord_http.EventInput) -> discord_http.Update<ManifestState> {
+        let _ = input
+        discord_http.Update.Render { state: state.clone() }
+    }
 }
 
 @derive(Copy, std.Eq)
@@ -60,12 +66,6 @@ pub service ManifestUi {
 
     @discord_http.autocomplete
     fn city(query: str) -> Vec<discord_http.Choice>
-
-    @discord_http.render
-    fn view(state: ManifestState) -> discord_http.View
-
-    @discord_http.update
-    fn update(state: ManifestState, event: ManifestEvent) -> discord_http.Update<ManifestState>
 }
 
 pub layer ManifestUi.Live: ManifestUi {
@@ -111,13 +111,6 @@ pub layer ManifestUi.Live: ManifestUi {
         let _ = query
         []
     }
-    fn view(state: ManifestState) -> discord_http.View {
-        discord_http.view().text(state.value)
-    }
-    fn update(state: ManifestState, event: ManifestEvent) -> discord_http.Update<ManifestState> {
-        let _ = event
-        discord_http.Update.Render { state: state.clone() }
-    }
 }
 
 // ── Manifest scope attributes fixture ──────────────────────────────────────────────────────
@@ -138,12 +131,6 @@ pub service ScopedUi {
 
     @discord_http.message_command(name: "Quote", integration_types: "1")
     fn quote(target: discord_http.Message) -> discord_http.Update<ManifestState>
-
-    @discord_http.render
-    fn view(state: ManifestState) -> discord_http.View
-
-    @discord_http.update
-    fn update(state: ManifestState, event: ManifestEvent) -> discord_http.Update<ManifestState>
 }
 
 pub layer ScopedUi.Live: ScopedUi {
@@ -155,13 +142,6 @@ pub layer ScopedUi.Live: ScopedUi {
     }
     fn quote(target: discord_http.Message) -> discord_http.Update<ManifestState> {
         discord_http.Update.Render { state: ManifestState { value: target.id.clone() } }
-    }
-    fn view(state: ManifestState) -> discord_http.View {
-        discord_http.view().text(state.value)
-    }
-    fn update(state: ManifestState, event: ManifestEvent) -> discord_http.Update<ManifestState> {
-        let _ = event
-        discord_http.Update.Render { state: state.clone() }
     }
 }
 
@@ -180,8 +160,7 @@ pub struct DemoState {
     pub hidden: i64 = 0,
     pub name: str = ""
     pub choices: Vec<str> = []
-    pub bad: bool = false
-    pub explode_view: bool = false,
+    pub bad: bool = false,
 }
 
 @derive(discord_http.Event, std.Json, std.Eq, std.Show)
@@ -196,9 +175,39 @@ pub enum DemoEvent {
     Follow,
     Done,
     Bad,
-    ExplodeView,
-    Explode,
     Raw { event: discord_http.RawEvent },
+}
+
+/// A second, independent UI type: a plain notice with its own state and event enum.
+@derive(std.Json, std.Eq, std.Show)
+pub struct NoticeState {
+    pub message: str = "",
+    pub clicks: i64 = 0,
+}
+
+@derive(Copy, discord_http.Event, std.Json, std.Eq, std.Show)
+pub enum NoticeEvent {
+    Echo,
+}
+
+impl discord_http.Ui for NoticeState {
+    fn view(state: NoticeState) -> discord_http.View {
+        discord_http.view()
+            .text("notice=${state.message} clicks=${state.clicks}")
+            .row([discord_http.button("Echo", NoticeEvent.Echo)])
+    }
+
+    fn update(state: NoticeState, input: discord_http.EventInput) -> discord_http.Update<NoticeState> {
+        match NoticeEvent.decode(input.code, input) {
+            .Some(.Echo) => discord_http.Update.Render {
+                state: NoticeState { message: state.message.clone(), clicks: state.clicks + 1i64 },
+            },
+            .None => discord_http.Update.Reply {
+                state: state.clone(),
+                reply: discord_http.Reply.ephemeral("Unknown command."),
+            },
+        }
+    }
 }
 
 /// The modal used by both the `/edit` command and the `Edit` button.
@@ -208,6 +217,76 @@ priv fn demo_modal() -> discord_http.Modal {
         .label("Count", discord_http.text_input_field("count", "0"))
         .label("Flag", discord_http.checkbox_field("flag"))
         .label("Choices", discord_http.string_select_field("choices", "Pick", [discord_http.option("A", "a"), discord_http.option("B", "b")]))
+}
+
+impl discord_http.Ui for DemoState {
+    fn view(state: DemoState) -> discord_http.View {
+        if state.bad {
+            let v: discord_http.View = discord_http.view()
+            for i in 0..41 {
+                v = v.text("overflow ${i}")
+            }
+            return v
+        }
+        let choices_text: str = if state.choices.len() == 0u64 { "-" } else { std.text.join(state.choices, ",") }
+        discord_http.view()
+            .text("count=${state.count} name=${state.name} choices=${choices_text}")
+            .row([
+                discord_http.button("+1", DemoEvent.Inc),
+                discord_http.button("Nudge", DemoEvent.Nudge),
+                discord_http.button("Edit", DemoEvent.Edit),
+                discord_http.button("Say", DemoEvent.Say),
+                discord_http.button("Follow", DemoEvent.Follow),
+            ])
+            .row([
+                discord_http.button("Done", DemoEvent.Done),
+                discord_http.button("Bad", DemoEvent.Bad),
+            ])
+            .row([discord_http.string_select("Pick", [discord_http.option("A", "a"), discord_http.option("B", "b")], DemoEvent.Pick { values: [] })])
+            .row([discord_http.string_select("Choose", [discord_http.option("X", "x"), discord_http.option("Y", "y")], DemoEvent.Choose { choice: "" })])
+    }
+
+    fn update(state: DemoState, input: discord_http.EventInput) -> discord_http.Update<DemoState> {
+        match DemoEvent.decode(input.code, input) {
+            .Some(event) => match event {
+                .Inc => discord_http.Update.Render {
+                    state: DemoState { count: state.count + 1i64, ..state.clone() },
+                },
+                .Nudge => discord_http.Update.Render {
+                    state: DemoState { hidden: state.hidden + 1i64, ..state.clone() },
+                },
+                .Pick { values } => discord_http.Update.Render {
+                    state: DemoState { choices: values.clone(), ..state.clone() },
+                },
+                .Choose { choice } => discord_http.Update.Render {
+                    state: DemoState { name: choice.clone(), ..state.clone() },
+                },
+                .Save { name, count, flag, choices } => discord_http.Update.Render {
+                    state: DemoState {
+                        count,
+                        hidden: if flag { 1i64 } else { state.hidden },
+                        name: name.clone(),
+                        choices: choices.clone(),
+                        ..state.clone()
+                    },
+                },
+                .Edit => discord_http.Update.OpenModal { state: state.clone(), modal: demo_modal() },
+                .Say => discord_http.Update.Reply { state: state.clone(), reply: discord_http.Reply.ephemeral("hello") },
+                .Follow => discord_http.Update.Followup { state: state.clone(), reply: discord_http.Reply.text("followup") },
+                .Done => discord_http.Update.Deactivate { state: state.clone() },
+                .Bad => discord_http.Update.Render {
+                    state: DemoState { bad: true, ..state.clone() },
+                },
+                .Raw { event: raw } => discord_http.Update.Render {
+                    state: DemoState {
+                        name: "${raw.custom_id}|${raw.component_type}|${raw.values.len()}",
+                        ..state.clone()
+                    },
+                },
+            },
+            .None => discord_http.Update.Render { state: state.clone() },
+        }
+    }
 }
 
 @derive(discord_http.Commands)
@@ -239,6 +318,12 @@ pub service DemoUi {
     @discord_http.command(description: "Ban a user", group: "admin")
     fn ban(@discord_http.option.Option(description: "Who to ban") target: discord_http.User) -> DemoState
 
+    @discord_http.command(description: "Show a notice")
+    fn notice(@discord_http.option.Option(description: "Message") message: str) -> NoticeState
+
+    @discord_http.command(description: "Shout a notice")
+    fn shout(@discord_http.option.Option(description: "Message") message: str) -> NoticeState
+
     @discord_http.user_command
     fn inspect(target: discord_http.User) -> discord_http.Update<DemoState>
 
@@ -247,12 +332,6 @@ pub service DemoUi {
 
     @discord_http.autocomplete
     fn city(query: str) -> Vec<discord_http.Choice>
-
-    @discord_http.render
-    fn view(state: DemoState) -> discord_http.View fails { DemoFail }
-
-    @discord_http.update
-    fn update(state: DemoState, event: DemoEvent) -> discord_http.Update<DemoState> fails { DemoFail }
 }
 
 pub layer DemoUi.Live: DemoUi needs { discord_http.Session } {
@@ -295,6 +374,14 @@ pub layer DemoUi.Live: DemoUi needs { discord_http.Session } {
         DemoState { name: target.username.clone() }
     }
 
+    fn notice(message: str) -> NoticeState {
+        NoticeState { message: message.clone() }
+    }
+
+    fn shout(message: str) -> NoticeState {
+        NoticeState { message: std.text.ascii_upper_str(message) }
+    }
+
     fn inspect(target: discord_http.User) -> discord_http.Update<DemoState> {
         discord_http.Update.Render { state: DemoState { name: target.username.clone() } }
     }
@@ -319,79 +406,6 @@ pub layer DemoUi.Live: DemoUi needs { discord_http.Session } {
             out.push(discord_http.Choice { name: "Porto", value: "Porto" })
         }
         out
-    }
-
-    fn view(state: DemoState) -> discord_http.View fails { DemoFail } {
-        if state.explode_view {
-            fail DemoFail { code: 2i64 }
-        }
-        if state.bad {
-            let v: discord_http.View = discord_http.view()
-            for i in 0..41 {
-                v = v.text("overflow ${i}")
-            }
-            return v
-        }
-        let choices_text: str = if state.choices.len() == 0u64 { "-" } else { std.text.join(state.choices, ",") }
-        discord_http.view()
-            .text("count=${state.count} name=${state.name} choices=${choices_text}")
-            .row([
-                discord_http.button("+1", DemoEvent.Inc),
-                discord_http.button("Nudge", DemoEvent.Nudge),
-                discord_http.button("Edit", DemoEvent.Edit),
-                discord_http.button("Say", DemoEvent.Say),
-                discord_http.button("Follow", DemoEvent.Follow),
-            ])
-            .row([
-                discord_http.button("Done", DemoEvent.Done),
-                discord_http.button("Bad", DemoEvent.Bad),
-                discord_http.button("Explode", DemoEvent.ExplodeView),
-            ])
-            .row([discord_http.string_select("Pick", [discord_http.option("A", "a"), discord_http.option("B", "b")], DemoEvent.Pick { values: [] })])
-            .row([discord_http.string_select("Choose", [discord_http.option("X", "x"), discord_http.option("Y", "y")], DemoEvent.Choose { choice: "" })])
-    }
-
-    fn update(state: DemoState, event: DemoEvent) -> discord_http.Update<DemoState> fails { DemoFail } {
-        match event {
-            .Inc => discord_http.Update.Render {
-                state: DemoState { count: state.count + 1i64, ..state.clone() },
-            },
-            .Nudge => discord_http.Update.Render {
-                state: DemoState { hidden: state.hidden + 1i64, ..state.clone() },
-            },
-            .Pick { values } => discord_http.Update.Render {
-                state: DemoState { choices: values.clone(), ..state.clone() },
-            },
-            .Choose { choice } => discord_http.Update.Render {
-                state: DemoState { name: choice.clone(), ..state.clone() },
-            },
-            .Save { name, count, flag, choices } => discord_http.Update.Render {
-                state: DemoState {
-                    count,
-                    hidden: if flag { 1i64 } else { state.hidden },
-                    name: name.clone(),
-                    choices: choices.clone(),
-                    ..state.clone()
-                },
-            },
-            .Edit => discord_http.Update.OpenModal { state: state.clone(), modal: demo_modal() },
-            .Say => discord_http.Update.Reply { state: state.clone(), reply: discord_http.Reply.ephemeral("hello") },
-            .Follow => discord_http.Update.Followup { state: state.clone(), reply: discord_http.Reply.text("followup") },
-            .Done => discord_http.Update.Deactivate { state: state.clone() },
-            .Bad => discord_http.Update.Render {
-                state: DemoState { bad: true, ..state.clone() },
-            },
-            .ExplodeView => discord_http.Update.Render {
-                state: DemoState { explode_view: true, ..state.clone() },
-            },
-            .Explode => fail DemoFail { code: 7i64 },
-            .Raw { event: raw } => discord_http.Update.Render {
-                state: DemoState {
-                    name: "${raw.custom_id}|${raw.component_type}|${raw.values.len()}",
-                    ..state.clone()
-                },
-            },
-        }
     }
 }
 
@@ -469,25 +483,22 @@ test "Commands manifest emits integration_types and contexts arrays when present
     assert ScopedUi.manifest() == want
 }
 
-test "generated view_of and validate report the view's violations" {
-    provide { ManifestUi.Live } {
-        let ok: ManifestState = ManifestState { value: "hi" }
-        assert ManifestUi.validate(ok).len() == 0u64
-        assert ManifestUi.view_of(ok).components.len() == 1u64
-    }
+test "ui_view and View.validate report the view's violations" {
+    let ok: ManifestState = ManifestState { value: "hi" }
+    let view: discord_http.View = discord_http.ui_view(ok)
+    assert view.validate("").len() == 0u64
+    assert view.components.len() == 1u64
 }
 
-test "DemoUi.validate reports TooManyComponents for an oversized view" {
-    provide { DemoUi.Live, discord_http.Session = discord_http.Session.Jobs } {
-        let violations: Vec<discord_http.Violation> = DemoUi.validate(DemoState { bad: true })?
-        assert violations.len() == 1u64
-        match violations[0] {
-            .TooManyComponents { got, max } => {
-                assert got == 41u64
-                assert max == 40u64
-            }
-            _ => assert false,
+test "DemoState's ui_view reports TooManyComponents for an oversized view" {
+    let violations: Vec<discord_http.Violation> = discord_http.ui_view(DemoState { bad: true }).validate("")
+    assert violations.len() == 1u64
+    match violations[0] {
+        .TooManyComponents { got, max } => {
+            assert got == 41u64
+            assert max == 40u64
         }
+        _ => assert false,
     }
 }
 
@@ -497,7 +508,8 @@ test "runtime answers PING with type 1 and application/json" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -518,7 +530,8 @@ test "runtime answers a bad signature with 401" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -539,7 +552,8 @@ test "runtime answers malformed JSON with 400" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -558,7 +572,8 @@ test "runtime answers an unknown interaction type with 400, never a PONG" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -580,7 +595,8 @@ test "slash command renders the initial view as type 4 with IS_COMPONENTS_V2 and
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -604,7 +620,8 @@ test "ephemeral command sets the EPHEMERAL flag and sees the interaction id" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -625,7 +642,8 @@ test "background command answers type 5 and enqueues a job without running inlin
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -652,7 +670,8 @@ test "generated background predicates only match background commands; sync PUTs 
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config.clone()),
+        discord_http.Settings = discord_http.Settings.Fixed(config.clone()),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -669,7 +688,7 @@ test "generated background predicates only match background commands; sync PUTs 
         assert !DemoUi.background_ephemeral(slow)
 
         http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 200u16, "[]")
-        let synced: bool = DemoUi.sync(config, discord_http.Scope.Global)
+        let synced: bool = DemoUi.sync(discord_http.Scope.Global)
         assert synced
         let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
         assert reqs.len() == 1u64
@@ -686,7 +705,8 @@ test "unknown command answers ephemeral unknown_command" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -706,7 +726,8 @@ test "failing command answers ephemeral failed" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -726,7 +747,8 @@ test "command returning an invalid view answers ephemeral invalid_view and store
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -747,7 +769,8 @@ test "grouped command dispatches through its subcommand" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -768,7 +791,8 @@ test "user and message context-menu commands dispatch" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -795,7 +819,8 @@ test "command returning Update.OpenModal answers type 9 and a modal submit from 
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -828,7 +853,8 @@ test "autocomplete answers type 8 with matching choices and caps at 25" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -855,7 +881,8 @@ test "unknown autocomplete command answers ephemeral unknown_command" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -876,7 +903,8 @@ test "button click re-renders with type 7 and updates the stored state" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -901,7 +929,8 @@ test "a no-op click answers type 6 (DEFERRED_UPDATE_MESSAGE) and still saves sta
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -918,7 +947,8 @@ test "a no-op click answers type 6 (DEFERRED_UPDATE_MESSAGE) and still saves sta
         assert response_text(res) == "{\"type\":6}"
 
         let rec: ViewRecord = discord_http.Store.load_record("221", 0i64) ?? ViewRecord {}
-        assert rec.state_json == "{\"count\":2,\"hidden\":1,\"name\":\"u1\",\"choices\":[],\"bad\":false,\"explode_view\":false}"
+        assert rec.state_json == "{\"count\":2,\"hidden\":1,\"name\":\"u1\",\"choices\":[],\"bad\":false}"
+        assert rec.ui == "discord_http.DemoState"
     }
 }
 
@@ -926,7 +956,8 @@ test "select values reach the update: Vec<str> gets all values and str gets the 
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -955,7 +986,8 @@ test "component button Edit opens a modal and a modal submit from a component an
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -984,7 +1016,8 @@ test "Update.Reply answers the given reply" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1004,7 +1037,8 @@ test "Update.Followup posts to the interaction webhook and answers type 6" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1033,7 +1067,8 @@ test "Update.Deactivate renders a disabled view, answers type 7 and deletes the 
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1059,7 +1094,8 @@ test "a component click causing an invalid view answers ephemeral invalid_view" 
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1075,11 +1111,12 @@ test "a component click causing an invalid view answers ephemeral invalid_view" 
     }
 }
 
-test "failing update and failing view answer ephemeral failed" {
+test "commands returning different UI types store their tag and route components to the owning UI" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1088,12 +1125,106 @@ test "failing update and failing view answer ephemeral failed" {
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(fixture_slash("291", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":0}]"))
-        assert response_text(init).starts_with("{\"type\":4,")
-        let explode: http.Response = demo_post(fixture_component("292", "291:Explode", 2u64, "[]"))
-        assert response_text(explode) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
-        let explode_view: http.Response = demo_post(fixture_component("293", "291:ExplodeView", 2u64, "[]"))
-        assert response_text(explode_view) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
+        let counter_init: http.Response = demo_post(fixture_slash("501", "demo", "[{\"type\":4,\"name\":\"count\",\"value\":1}]"))
+        assert response_text(counter_init).contains("count=1")
+        let counter_rec: ViewRecord = discord_http.Store.load_record("501", 0i64) ?? ViewRecord {}
+        assert counter_rec.ui == "discord_http.DemoState"
+        let inc: http.Response = demo_post(fixture_component("502", "501:Inc", 2u64, "[]"))
+        assert response_text(inc).contains("count=2")
+
+        let notice_init: http.Response = demo_post(fixture_slash("511", "notice", "[{\"type\":3,\"name\":\"message\",\"value\":\"hi\"}]"))
+        assert response_text(notice_init).contains("notice=hi clicks=0")
+        let notice_rec: ViewRecord = discord_http.Store.load_record("511", 0i64) ?? ViewRecord {}
+        assert notice_rec.ui == "discord_http.NoticeState"
+        let echo: http.Response = demo_post(fixture_component("512", "511:Echo", 2u64, "[]"))
+        let echo_text: str = response_text(echo)
+        assert echo_text.starts_with("{\"type\":7,")
+        assert echo_text.contains("notice=hi clicks=1")
+        let notice_after: ViewRecord = discord_http.Store.load_record("511", 0i64) ?? ViewRecord {}
+        assert notice_after.ui == "discord_http.NoticeState"
+        assert notice_after.state_json == "{\"message\":\"hi\",\"clicks\":1}"
+    }
+}
+
+test "two commands sharing one UI type route their components by the shared tag" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
+        DemoUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let first_init: http.Response = demo_post(fixture_slash("521", "notice", "[{\"type\":3,\"name\":\"message\",\"value\":\"first\"}]"))
+        assert response_text(first_init).contains("notice=first clicks=0")
+        let second_init: http.Response = demo_post(fixture_slash("531", "shout", "[{\"type\":3,\"name\":\"message\",\"value\":\"second\"}]"))
+        assert response_text(second_init).contains("notice=SECOND clicks=0")
+        let first_rec: ViewRecord = discord_http.Store.load_record("521", 0i64) ?? ViewRecord {}
+        assert first_rec.ui == "discord_http.NoticeState"
+        let second_rec: ViewRecord = discord_http.Store.load_record("531", 0i64) ?? ViewRecord {}
+        assert second_rec.ui == "discord_http.NoticeState"
+
+        let first_click: http.Response = demo_post(fixture_component("522", "521:Echo", 2u64, "[]"))
+        assert response_text(first_click).contains("notice=first clicks=1")
+        let second_click: http.Response = demo_post(fixture_component("532", "531:Echo", 2u64, "[]"))
+        assert response_text(second_click).contains("notice=SECOND clicks=1")
+    }
+}
+
+test "a record with an unknown ui tag answers ephemeral unknown_command" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
+        DemoUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let now: i64 = discord_http.now_ns()
+        discord_http.Store.save_record(
+            "541",
+            ViewRecord { view_key: "541", ui: "discord_http.Ghost", state_json: "{}" },
+            now,
+            DEFAULT_TTL_NS,
+        )
+        let res: http.Response = demo_post(fixture_component("542", "541:Inc", 2u64, "[]"))
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Unknown command.\",\"flags\":64}}"
+    }
+}
+
+test "a record whose state does not decode into its ui type answers ephemeral failed" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
+        DemoUi.Live,
+        discord_http.Session = discord_http.Session.Jobs,
+        discord_http.Store.Memory,
+        discord_http.Background.Memory,
+        discord_http.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let now: i64 = discord_http.now_ns()
+        discord_http.Store.save_record(
+            "551",
+            ViewRecord { view_key: "551", ui: "discord_http.DemoState", state_json: "not json" },
+            now,
+            DEFAULT_TTL_NS,
+        )
+        let res: http.Response = demo_post(fixture_component("552", "551:Inc", 2u64, "[]"))
+        assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Something went wrong.\",\"flags\":64}}"
     }
 }
 
@@ -1101,7 +1232,8 @@ test "an unknown event code reaches a RawEvent variant when the event enum has o
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1124,7 +1256,8 @@ test "expired view state answers ephemeral expired after the TTL passes" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1145,7 +1278,8 @@ test "custom Strings override every generated error message" {
     let config: Config = demo_config_custom()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1169,7 +1303,8 @@ test "typed options decode str, i64, f64, bool, user, channel, role, mentionable
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        ManifestUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        ManifestUi.App,
         ManifestUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1189,7 +1324,8 @@ test "an omitted optional option decodes to Option.None" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        ManifestUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        ManifestUi.App,
         ManifestUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1206,12 +1342,13 @@ test "an omitted optional option decodes to Option.None" {
     }
 }
 
-test "an unknown event code on an enum without a RawEvent variant answers ephemeral unknown_command" {
+test "an unknown event code decodes to None and the UI's fallback answers ephemeral unknown_command" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        ManifestUi.App(config),
-        ManifestUi.Live,
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
+        DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
         discord_http.Background.Memory,
@@ -1219,8 +1356,8 @@ test "an unknown event code on an enum without a RawEvent variant answers epheme
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
-        let init: http.Response = demo_post(fixture_slash("411", "weather", "[{\"type\":3,\"name\":\"city\",\"value\":\"Paris\"}]"))
-        assert response_text(init).contains("Paris")
+        let init: http.Response = demo_post(fixture_slash("411", "notice", "[{\"type\":3,\"name\":\"message\",\"value\":\"Paris\"}]"))
+        assert response_text(init).contains("notice=Paris clicks=0")
         let res: http.Response = demo_post(fixture_component("412", "411:Mystery", 2u64, "[]"))
         assert response_text(res) == "{\"type\":4,\"data\":{\"content\":\"Unknown command.\",\"flags\":64}}"
     }
@@ -1230,7 +1367,8 @@ test "a command's name override is used for dispatch" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        ManifestUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        ManifestUi.App,
         ManifestUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1251,7 +1389,8 @@ test "an invalid modal answers ephemeral invalid_view" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,
@@ -1269,7 +1408,8 @@ test "a missing or malformed required option answers ephemeral failed" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
-        DemoUi.App(config),
+        discord_http.Settings = discord_http.Settings.Fixed(config),
+        DemoUi.App,
         DemoUi.Live,
         discord_http.Session = discord_http.Session.Jobs,
         discord_http.Store.Memory,

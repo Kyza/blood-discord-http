@@ -7,7 +7,7 @@ drives the real wasm through the whole protocol.
 ```
 examples/counter_workers/
 ├── package.blood              counter_workers: deps discord_http + http, ffi symbols, --allow-undefined
-├── main.blood                 CounterUi/CounterLive + Host extern service + host bridge + exports
+├── main.blood                 CounterState Ui + CounterUi/CounterLive + Host extern service + host bridge + exports
 ├── wrangler.toml              Worker entry, compatibility_date, KV binding STORE (placeholder id)
 ├── package.json               npm test -> node workers/test.mjs
 └── workers/
@@ -24,6 +24,13 @@ from the background handler); `/upload` returns an `Update.Followup` carrying a 
 file, so the host bridge queues a multipart `POST` that the JS glue sends as `FormData` with
 `payload_json` + `files[0]`.
 
+The bot has one UI type: `CounterState` (enum `Counter { title, count }` / `Slow { url }`) with an
+`impl discord_http.Ui for CounterState` that decodes `CounterEvent` from the `EventInput`. Both
+`handle` and `handle_background` provide
+`discord_http.Settings = discord_http.Settings.Fixed(cfg)` for the parameterless generated
+`CounterUi.App` / `CounterUi.Background` layers, and every stored view record carries
+`ui = "counter_workers.CounterState"`.
+
 ## Build the wasm
 
 `wasm-ld` is not on `PATH` on this machine; pass it with `BLOOD_WASM_LD`:
@@ -36,7 +43,7 @@ BLOOD_WASM_LD=/home/kyza/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/
 ```
 
 `--emit cdylib` is required: a plain exe build drops every `@export`. The current build is
-1,075,331 bytes raw (351,757 bytes with `gzip -9`).
+1,082,808 bytes raw (350,933 bytes with `gzip -9`).
 
 ## Exports and ABI
 
