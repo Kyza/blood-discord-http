@@ -143,15 +143,18 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
     and `PoolTasks` runs inline.
   - `http.BodyPlan.Worker` + `http.WorkerPool` + `http.WorkerLane.FromPool` exists for
     route-level offload; `WorkerHandler` must be implemented.
+  - Probe caveat: 0.0.20 accepts non-`shareable` layer state from a worker fork, so thread
+    safety still depends on using `Atomic`/`Mutex`/`Shared`; always close the channel before
+    joining a worker blocked in `recv`.
   - Report: `discord-research/blood-bg-probe.md`.
 - View/memo probes: `memo<K>(key: K, build: () -> Vec<u64>)` accepts `{ => ... }` closure
   literals capturing locals; `std.sync.Mutex<Map<str, Vec<u64>>>` works in a layer;
   `fn button<E: Event>(label: str, event: E)` works with enum values; `@derive(discord.Event)`
-  with one method (`fn id(a: Self) -> str`) works on a user enum using `outputs: ["default"]`;
-  `@derive(std.Json)` enum shape: unit variant -> `"Inc"`, payload variant ->
-  `{"Pick":{"values":["a","b"]}}`, `Option.None` -> `null`, `@std.Json(omit_empty: true)`
-  omits `None` keys; deriver can read `op.sig.return_type` via
-  `std.meta.ty_node(s, ty)` / `std.meta.def_info(s, def).path`.
+  with one method (`fn id(a: Self) -> str` — named `Self` parameter required) works on a user
+  enum using `outputs: ["default"]` and `Item.Impl`; `@derive(std.Json)` enum shape: unit
+  variant -> `"Inc"`, payload variant -> `{"Pick":{"values":["a","b"]}}`, `Option.None` ->
+  `null`, `@std.Json(omit_empty: true)` omits `None` keys; deriver can read `op.sig.return_type`
+  via `std.meta.ty_node(s, ty)` / `std.meta.def_info(s, def).path`.
   Report: `discord-research/blood-view-probe.md`.
 - WASM (Workers):
   - Build: `BLOOD_WASM_LD=.../wasm-ld blood build <pkg>.main --target wasm32-unknown-unknown --emit cdylib -o <pkg>.wasm`.
