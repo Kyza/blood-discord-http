@@ -178,15 +178,23 @@ Settled decisions for a reactive Discord UI library in Blood. Discord contract f
     by Wrangler, `ctx.waitUntil()` extends work up to 30 s after response; Free 100,000 req/day,
     10 ms CPU/request, 128 MB; Paid 30 s CPU default (5 min max), 10,000 subrequests.
   - Report: `discord-research/blood-workers-probe.md`.
-- Ambient context: mechanism = `discord.Session` service + `discord.context()` free function,
-  with the generated `App` layer wrapping the user call in
-  `provide { Session = SessionLive(move ctx) } { ... }`; user implementation layer declares
-  `needs { discord.Session }`. Verified in
-  `/home/kyza/.hermes/profiles/coder/cache/scratch/blood-ambient-probe`: `blood check` ->
-  `ok: check`; `blood test` -> `ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0`
-  (test returns `"view 7 /view 0"` and `"update 7 /update 0 hello"` through `http.call`). The
-  generated App layer can also declare `needs { {T}, std.tasks.Tasks }` and provide `Session`
-  around both `view` and `update`. Report: `discord-research/blood-ambient-probe.md`.
+- Ambient context: mechanism = `discord.Session` service (`current()`, `enter(move ctx)`,
+  `leave()`) + `discord.context()` free function. `discord.Session.Jobs` is a root-provided layer
+  holding a `std.sync.Mutex<std.Map<u64, Context>>` keyed by `std.tasks.job_id()`; the generated
+  `App` layer calls `Session.enter(move ctx)` and `defer Session.leave()` around the dispatch, and
+  user implementation layers are root-provided with `needs { discord.Session }`.
+  - Blood resolves a layer's needs only against providers below its slot
+    (`compiler/check/service.blood:37` `provider_index`, `:355` `service_evidence_via`), so a
+    nested `provide` cannot rebind a root-provided user layer; `Session.Jobs` avoids rebinding.
+  - `Session.Jobs` must be provided at or above both the user layer and `App` (order inside one
+    `provide` block does not matter; an outer `provide` works).
+  - Verified in `/home/kyza/.hermes/profiles/coder/cache/scratch/blood-session-jobs-probe`:
+    800 concurrent PoolTasks forks (100 waves x 8) saw 800 distinct non-zero job ids, 0
+    duplicates, peak 8 active; each fork's `Session.current()` matched its own context after
+    `std.tasks.sleep(1ms)`; `defer Session.leave()` ran on normal, early and `fails` returns;
+    wasm32-unknown-unknown `std.tasks.job_id()` returns stable non-zero `1`.
+    Reports: `discord-research/blood-ambient-probe.md` and
+    `discord-research/blood-session-jobs-probe.md`.
 
 ## Library surface
 
