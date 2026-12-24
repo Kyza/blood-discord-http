@@ -1,0 +1,189 @@
+/// Modal builder for interaction response type 9: a title, an event binding and Label-wrapped
+/// modal components. `Modal.to_json(view_key)` produces the callback `data` object.
+namespace discord
+
+/// A modal: title (<=45 chars), the event code for `custom_id = "{view_key}:{event_code}"`,
+/// and 1-5 top-level components (Labels wrapping modal-capable inputs, or Text Displays).
+@derive(std.Eq, std.Show)
+pub struct Modal {
+    pub title: str = "",
+    pub event: Option<str> = .None,
+    pub components: Vec<Component> = [],
+}
+
+/// A modal with a title and a typed event.
+pub fn modal<E: Event>(title: str, event: E) -> Modal {
+    Modal { title: title.clone(), event: .Some(Event.code(event)) }
+}
+
+/// Replaces the modal title.
+pub fn Modal.with_title(move m: Modal, title: str) -> Modal {
+    let Modal { title: _, event, components } = move m
+    Modal { title: title.clone(), event, components }
+}
+
+/// Appends a top-level component as-is (a Label or a Text Display).
+pub fn Modal.add(move m: Modal, move child: Component) -> Modal {
+    let Modal { title, event, components } = move m
+    components.push(move child)
+    Modal { title, event, components }
+}
+
+/// Wraps `child` in a Label and appends it.
+pub fn Modal.label(move m: Modal, label: str, move child: Component) -> Modal {
+    let Modal { title, event, components } = move m
+    components.push(discord.label(label, move child))
+    Modal { title, event, components }
+}
+
+/// Wraps `child` in a Label with a description and appends it.
+pub fn Modal.described_label(move m: Modal, label: str, description: str, move child: Component) -> Modal {
+    let Modal { title, event, components } = move m
+    components.push(discord.label_described(label, description, move child))
+    Modal { title, event, components }
+}
+
+/// The modal's `custom_id`: `"{view_key}:{event_code}"`.
+pub fn Modal.custom_id(m: Modal, view_key: str) -> str {
+    match m.event {
+        .Some(code) => "${view_key}:${code}",
+        .None => view_key.clone(),
+    }
+}
+
+/// Serializes the callback `data` object: `{"custom_id","title","components"}`.
+pub fn Modal.to_json(m: Modal, view_key: str) -> str {
+    let parts: Vec<str> = []
+    parts.push("\"custom_id\":${json_str(custom_id(m, view_key))}")
+    parts.push("\"title\":${json_str(m.title)}")
+    let children: Vec<str> = []
+    for c in m.components {
+        children.push(Component.to_json(c, view_key))
+    }
+    parts.push("\"components\":${json_array(children)}")
+    join_object(parts)
+}
+
+/// All Discord limit violations for this modal under `view_key`.
+pub fn Modal.validate(m: Modal, view_key: str) -> Vec<Violation> {
+    let out: Vec<Violation> = []
+    let title_len: u64 = std.text.char_count(m.title)
+    if title_len > MAX_LABEL {
+        out.push(Violation.ModalTitleTooLong { got: title_len, max: MAX_LABEL })
+    }
+    let n: u64 = m.components.len()
+    if n < 1u64 {
+        out.push(Violation.ModalTooFewChildren { got: n, min: 1u64 })
+    }
+    if n > MAX_MODAL_CHILDREN {
+        out.push(Violation.ModalTooManyChildren { got: n, max: MAX_MODAL_CHILDREN })
+    }
+    let id_len: u64 = std.text.char_count(custom_id(m, view_key))
+    if id_len > MAX_CUSTOM_ID_LEN {
+        out.push(Violation.CustomIdTooLong { got: id_len, max: MAX_CUSTOM_ID_LEN })
+    }
+    let chars: u64 = 0u64
+    for c in m.components {
+        chars += text_chars_component(c)
+    }
+    if chars > MAX_TEXT_CHARS {
+        out.push(Violation.TextTooLong { got: chars, max: MAX_TEXT_CHARS })
+    }
+    for c in m.components {
+        validate_component(c, view_key, mut out)
+    }
+    out
+}
+
+// ── Modal-capable components ───────────────────────────────────────────────────────────────
+
+/// Label (type 18) wrapping one modal-capable component.
+pub fn label(label: str, move child: Component) -> Component {
+    Component {
+        kind: ComponentType.code(.Label),
+        label: .Some(label.clone()),
+        component: .Some(std.Box.new<Component>(move child)),
+    }
+}
+
+/// Label (type 18) with a description wrapping one modal-capable component.
+pub fn label_described(label: str, description: str, move child: Component) -> Component {
+    Component {
+        kind: ComponentType.code(.Label),
+        label: .Some(label.clone()),
+        description: .Some(description.clone()),
+        component: .Some(std.Box.new<Component>(move child)),
+    }
+}
+
+/// Text Input (type 4) with the Short style; an empty placeholder is omitted.
+pub fn text_input<E: Event>(placeholder: str, event: E) -> Component {
+    text_input_style(placeholder, event, .Short)
+}
+
+/// Text Input (type 4) with the Paragraph style; an empty placeholder is omitted.
+pub fn text_input_paragraph<E: Event>(placeholder: str, event: E) -> Component {
+    text_input_style(placeholder, event, .Paragraph)
+}
+
+/// Text Input (type 4) with an explicit style.
+pub fn text_input_style<E: Event>(placeholder: str, event: E, style: TextInputStyle) -> Component {
+    Component {
+        kind: ComponentType.code(.TextInput),
+        event: .Some(Event.code(event)),
+        placeholder: optional_text(placeholder),
+        style: .Some(TextInputStyle.code(style)),
+    }
+}
+
+/// File Upload (type 19).
+pub fn file_upload<E: Event>(event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.FileUpload),
+        event: .Some(Event.code(event)),
+    }
+}
+
+/// Radio Group (type 21): 2-10 options, exactly one selected.
+pub fn radio_group<E: Event>(move options: Vec<SelectOption>, event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.RadioGroup),
+        event: .Some(Event.code(event)),
+        options,
+    }
+}
+
+/// Checkbox Group (type 22): 1-10 options, zero or more selected.
+pub fn checkbox_group<E: Event>(move options: Vec<SelectOption>, event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.CheckboxGroup),
+        event: .Some(Event.code(event)),
+        options,
+    }
+}
+
+/// Checkbox (type 23): a single yes/no choice.
+pub fn checkbox<E: Event>(event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.Checkbox),
+        event: .Some(Event.code(event)),
+    }
+}
+
+/// Color Picker (type 28): an RGB color from `0x000000` to `0xFFFFFF`.
+pub fn color_picker<E: Event>(event: E) -> Component {
+    Component {
+        kind: ComponentType.code(.ColorPicker),
+        event: .Some(Event.code(event)),
+    }
+}
+
+/// Sets a Checkbox's default checked state.
+pub fn Component.checked(move c: Component) -> Component {
+    Component { checked: .Some(true), ..c }
+}
+
+/// Sets a Color Picker's default color.
+pub fn Component.with_default_color(move c: Component, color: u64) -> Component {
+    Component { default_color: .Some(color), ..c }
+}

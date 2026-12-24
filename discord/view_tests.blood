@@ -1,0 +1,354 @@
+/// Tests for the Components V2 view builder, JSON serialization and validation.
+namespace discord
+
+@derive(Copy)
+priv enum TestEvent {
+    Inc,
+    Dec,
+    Accept,
+    Decline,
+    Pick,
+    User,
+    Role,
+    Mentionable,
+    Channel,
+    Mute,
+    Warn,
+    Kick,
+    Ban,
+    Submit,
+    Explain,
+    Input,
+}
+
+impl Event for TestEvent {
+    fn code(a: Self) -> str {
+        match a {
+            .Inc => "Inc",
+            .Dec => "Dec",
+            .Accept => "Accept",
+            .Decline => "Decline",
+            .Pick => "Pick",
+            .User => "User",
+            .Role => "Role",
+            .Mentionable => "Mentionable",
+            .Channel => "Channel",
+            .Mute => "Mute",
+            .Warn => "Warn",
+            .Kick => "Kick",
+            .Ban => "Ban",
+            .Submit => "Submit",
+            .Explain => "Explain",
+            .Input => "Input",
+        }
+    }
+}
+
+priv fn texts(n: u64) -> Vec<Component> {
+    let out: Vec<Component> = []
+    for _ in 0..n {
+        out.push(discord.text("x"))
+    }
+    out
+}
+
+priv fn buttons(n: u64) -> Vec<Component> {
+    let out: Vec<Component> = []
+    for i in 0..n {
+        out.push(discord.button("b${i}", TestEvent.Inc))
+    }
+    out
+}
+
+priv fn select_options(n: u64) -> Vec<SelectOption> {
+    let out: Vec<SelectOption> = []
+    for i in 0..n {
+        out.push(discord.option("l${i}", "v${i}"))
+    }
+    out
+}
+
+// ── Serialization ──────────────────────────────────────────────────────────────────────────
+
+test "flags include IS_COMPONENTS_V2 and EPHEMERAL when requested" {
+    let plain: View = view()
+    assert plain.flags() == 32768u64
+    let eph: View = view().ephemeral(true)
+    assert eph.flags() == 32832u64
+    let off: View = view().ephemeral(true).ephemeral(false)
+    assert off.flags() == 32768u64
+    assert View.new().components.len() == 0u64
+}
+
+test "action row of buttons matches the Discord reference example" {
+    let v: View = view().row([
+        button("Accept", TestEvent.Accept),
+        link_button("Learn More", "http://watchanimeattheoffice.com/"),
+        button_style("Decline", TestEvent.Decline, .Danger),
+    ])
+    assert v.components_json("123") == r##"[{"type":1,"components":[{"type":2,"custom_id":"123:Accept","label":"Accept","style":1},{"type":2,"label":"Learn More","style":5,"url":"http://watchanimeattheoffice.com/"},{"type":2,"custom_id":"123:Decline","label":"Decline","style":4}]}]"##
+}
+
+test "container with text display matches the Discord reference example" {
+    let v: View = view().container([
+        discord.text("# You have encountered a wild coyote!"),
+        discord.text("What would you like to do?"),
+    ])
+    assert v.components_json("1") == r##"[{"type":17,"components":[{"type":10,"content":"# You have encountered a wild coyote!"},{"type":10,"content":"What would you like to do?"}]}]"##
+    let accented: Component = discord.container([discord.text("hi")]).with_accent(703487u64)
+    assert Component.to_json(accented, "1") == r##"{"type":17,"accent_color":703487,"components":[{"type":10,"content":"hi"}]}"##
+}
+
+test "section with accessory thumbnail matches the Discord reference example" {
+    let v: View = view().section(
+        "# Real Game v7.3",
+        discord.thumbnail("https://websitewithopensourceimages/gamepreview.webp"),
+    )
+    assert v.components_json("7") == r##"[{"type":9,"components":[{"type":10,"content":"# Real Game v7.3"}],"accessory":{"type":11,"media":{"url":"https://websitewithopensourceimages/gamepreview.webp"}}}]"##
+}
+
+test "text display JSON escapes quotes and newlines" {
+    let v: View = view().text("line \"one\"\nline two")
+    assert v.components_json("1") == r##"[{"type":10,"content":"line \"one\"\nline two"}]"##
+}
+
+test "string select with options matches the Discord reference example" {
+    let v: View = view().row([
+        string_select("Favorite bug?", [
+            option_description("Ant", "ant", "(best option)").with_emoji(emoji_name("🐜")),
+            option("Butterfly", "butterfly").with_emoji(emoji_name("🦋")),
+            option("Caterpillar", "caterpillar").with_emoji(emoji_name("🐛")),
+        ], TestEvent.Pick),
+    ])
+    assert v.components_json("42") == r##"[{"type":1,"components":[{"type":3,"custom_id":"42:Pick","placeholder":"Favorite bug?","options":[{"label":"Ant","value":"ant","description":"(best option)","emoji":{"name":"🐜"}},{"label":"Butterfly","value":"butterfly","emoji":{"name":"🦋"}},{"label":"Caterpillar","value":"caterpillar","emoji":{"name":"🐛"}}]}]}]"##
+}
+
+test "user, role, mentionable and channel selects match the Discord reference examples" {
+    let users: View = view().row([user_select("Select a user", TestEvent.User)])
+    assert users.components_json("1") == r##"[{"type":1,"components":[{"type":5,"custom_id":"1:User","placeholder":"Select a user"}]}]"##
+    let roles: View = view().row([role_select("Which roles?", TestEvent.Role).with_range(1u64, 3u64)])
+    assert roles.components_json("1") == r##"[{"type":1,"components":[{"type":6,"custom_id":"1:Role","placeholder":"Which roles?","min_values":1,"max_values":3}]}]"##
+    let mentionables: View = view().row([mentionable_select("Pick one", TestEvent.Mentionable)])
+    assert mentionables.components_json("1") == r##"[{"type":1,"components":[{"type":7,"custom_id":"1:Mentionable","placeholder":"Pick one"}]}]"##
+    let channels: View = view().row([channel_select("Which text channel?", TestEvent.Channel).with_channel_types([0u64])])
+    assert channels.components_json("1") == r##"[{"type":1,"components":[{"type":8,"custom_id":"1:Channel","channel_types":[0],"placeholder":"Which text channel?"}]}]"##
+}
+
+test "separator, media gallery and file match the Discord reference examples" {
+    assert Component.to_json(separator_styled(true, 1u64), "1") == r##"{"type":14,"divider":true,"spacing":1}"##
+    let gallery: Component = media_gallery_items([
+        gallery_item_description("https://livevideofeedconvertedtoimage/webcam1.webp", "An aerial view"),
+        gallery_item("https://livevideofeedconvertedtoimage/webcam2.webp"),
+    ])
+    assert Component.to_json(gallery, "1") == r##"{"type":12,"items":[{"media":{"url":"https://livevideofeedconvertedtoimage/webcam1.webp"},"description":"An aerial view"},{"media":{"url":"https://livevideofeedconvertedtoimage/webcam2.webp"}}]}"##
+    assert Component.to_json(file("attachment://game.zip"), "1") == r##"{"type":13,"file":{"url":"attachment://game.zip"}}"##
+}
+
+test "collapsible matches the Discord reference example" {
+    let v: View = view().collapsible([
+        collapsible_item("New Content", [discord.text("Bort and Morg")]).expanded(),
+        collapsible_item_description("Fixes", "Bug fixes", [discord.text("Cows can't stack")]),
+    ])
+    assert v.components_json("1") == r##"[{"type":24,"items":[{"label":"New Content","expanded":true,"components":[{"type":10,"content":"Bort and Morg"}]},{"label":"Fixes","description":"Bug fixes","components":[{"type":10,"content":"Cows can't stack"}]}]}]"##
+}
+
+test "overflow menu matches the Discord reference example" {
+    let v: View = view().row([
+        button("Mute", TestEvent.Mute),
+        button_style("Warn", TestEvent.Warn, .Secondary),
+        overflow_menu([
+            overflow_group_labeled("Additional Actions", [
+                menu_item("Kick", TestEvent.Kick),
+                menu_item_style("Ban", TestEvent.Ban, .Danger),
+            ]),
+            overflow_group([menu_link("View History", "https://discord.com/developers/docs")]),
+        ]),
+    ])
+    assert v.components_json("9") == r##"[{"type":1,"components":[{"type":2,"custom_id":"9:Mute","label":"Mute","style":1},{"type":2,"custom_id":"9:Warn","label":"Warn","style":2},{"type":25,"groups":[{"label":"Additional Actions","components":[{"type":26,"custom_id":"9:Kick","label":"Kick","style":1},{"type":26,"custom_id":"9:Ban","label":"Ban","style":2}]},{"components":[{"type":26,"label":"View History","style":3,"url":"https://discord.com/developers/docs"}]}]}]}]"##
+}
+
+test "raw component escape hatch emits its JSON verbatim" {
+    let v: View = view().raw(r##"{"type":10,"content":"raw"}"##)
+    assert v.components_json("1") == r##"[{"type":10,"content":"raw"}]"##
+}
+
+test "memo combinator evaluates the closure and appends its components" {
+    let state: u64 = 5u64
+    let v: View = view()
+        .memo(state, { => [discord.text("memo ${state}")] })
+        .memo("k", { => [discord.text("second")] })
+    assert v.components_json("1") == r##"[{"type":10,"content":"memo 5"},{"type":10,"content":"second"}]"##
+}
+
+test "component modifiers set style, disabled, length, required and range" {
+    let b: Component = button("x", TestEvent.Inc).with_style(.Success).disabled()
+    assert Component.to_json(b, "1") == r##"{"type":2,"custom_id":"1:Inc","label":"x","style":3,"disabled":true}"##
+    let input: Component = text_input("hint", TestEvent.Input).with_length(100u64, 4000u64).with_required(true)
+    assert Component.to_json(input, "1") == r##"{"type":4,"custom_id":"1:Input","style":1,"min_length":100,"max_length":4000,"placeholder":"hint","required":true}"##
+}
+
+test "fluent builder covers separator, thumbnail, media gallery, file, overflow menu, add and raw" {
+    let v: View = view()
+        .text("a")
+        .separator()
+        .thumbnail("https://x/t.webp")
+        .media_gallery(["https://x/1.webp"])
+        .media_gallery_items([gallery_item("https://x/2.webp")])
+        .file("attachment://f.txt")
+        .overflow_menu([overflow_group([menu_item("Go", TestEvent.Inc)])])
+        .add(separator_styled(false, 2u64))
+        .raw(r##"{"type":10,"content":"raw"}"##)
+    assert v.components_json("5") == r##"[{"type":10,"content":"a"},{"type":14},{"type":11,"media":{"url":"https://x/t.webp"}},{"type":12,"items":[{"media":{"url":"https://x/1.webp"}}]},{"type":12,"items":[{"media":{"url":"https://x/2.webp"}}]},{"type":13,"file":{"url":"attachment://f.txt"}},{"type":25,"groups":[{"components":[{"type":26,"custom_id":"5:Inc","label":"Go","style":1}]}]},{"type":14,"divider":false,"spacing":2},{"type":10,"content":"raw"}]"##
+}
+
+test "the public API resolves through the discord. prefix" {
+    let v: discord.View = discord.view().text("hi")
+    assert v.components_json("1") == r##"[{"type":10,"content":"hi"}]"##
+    assert discord.MAX_COMPONENTS == 40u64
+    assert discord.Violation.RowEmpty.describe() == "action row has no children (min 1)"
+}
+
+test "all component type codes match Discord's table" {
+    assert ComponentType.code(.ActionRow) == 1u64
+    assert ComponentType.code(.Button) == 2u64
+    assert ComponentType.code(.StringSelect) == 3u64
+    assert ComponentType.code(.TextInput) == 4u64
+    assert ComponentType.code(.UserSelect) == 5u64
+    assert ComponentType.code(.RoleSelect) == 6u64
+    assert ComponentType.code(.MentionableSelect) == 7u64
+    assert ComponentType.code(.ChannelSelect) == 8u64
+    assert ComponentType.code(.Section) == 9u64
+    assert ComponentType.code(.TextDisplay) == 10u64
+    assert ComponentType.code(.Thumbnail) == 11u64
+    assert ComponentType.code(.MediaGallery) == 12u64
+    assert ComponentType.code(.File) == 13u64
+    assert ComponentType.code(.Separator) == 14u64
+    assert ComponentType.code(.Container) == 17u64
+    assert ComponentType.code(.Label) == 18u64
+    assert ComponentType.code(.FileUpload) == 19u64
+    assert ComponentType.code(.RadioGroup) == 21u64
+    assert ComponentType.code(.CheckboxGroup) == 22u64
+    assert ComponentType.code(.Checkbox) == 23u64
+    assert ComponentType.code(.Collapsible) == 24u64
+    assert ComponentType.code(.OverflowMenu) == 25u64
+    assert ComponentType.code(.MenuActionItem) == 26u64
+    assert ComponentType.code(.ColorPicker) == 28u64
+}
+
+// ── Validation at the limit and one over ───────────────────────────────────────────────────
+
+test "40 components is valid; 41 reports TooManyComponents" {
+    let ok_view: View = View { components: texts(40u64) }
+    assert ok_view.validate("k").len() == 0u64
+    let bad_view: View = View { components: texts(41u64) }
+    let violations: Vec<Violation> = bad_view.validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.TooManyComponents { got: 41u64, max: 40u64 }
+}
+
+test "4000 Text Display characters is valid; 4001 reports TextTooLong" {
+    let ok_view: View = view().text(std.text.repeat("a", 4000u64))
+    assert ok_view.validate("k").len() == 0u64
+    let bad_view: View = view().text(std.text.repeat("a", 4001u64))
+    let violations: Vec<Violation> = bad_view.validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.TextTooLong { got: 4001u64, max: 4000u64 }
+}
+
+test "5 row children is valid; 6 reports RowTooWide" {
+    let ok_view: View = view().row(buttons(5u64))
+    assert ok_view.validate("k").len() == 0u64
+    let bad_view: View = view().row(buttons(6u64))
+    let violations: Vec<Violation> = bad_view.validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.RowTooWide { got: 6u64, max: 5u64 }
+}
+
+test "an empty row reports RowEmpty and a select with a sibling reports RowSelectNotAlone" {
+    let empty: Vec<Violation> = view().row([]).validate("k")
+    assert empty.len() == 1u64
+    assert empty[0] == Violation.RowEmpty
+    let mixed: Vec<Violation> = view().row([
+        user_select("u", TestEvent.User),
+        button("b", TestEvent.Inc),
+    ]).validate("k")
+    assert mixed.len() == 1u64
+    assert mixed[0] == Violation.RowSelectNotAlone { got: 2u64 }
+}
+
+test "25 select options is valid; 26 reports SelectTooManyOptions" {
+    let ok_view: View = view().row([string_select("p", select_options(25u64), TestEvent.Pick)])
+    assert ok_view.validate("k").len() == 0u64
+    let bad_view: View = view().row([string_select("p", select_options(26u64), TestEvent.Pick)])
+    let violations: Vec<Violation> = bad_view.validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.SelectTooManyOptions { got: 26u64, max: 25u64 }
+}
+
+test "custom_id including the view key at 100 chars is valid; 101 reports CustomIdTooLong" {
+    let key_ok: str = std.text.repeat("k", 96u64)
+    let ok_view: View = view().row([button("b", TestEvent.Inc)])
+    assert ok_view.validate(key_ok).len() == 0u64
+    let key_bad: str = std.text.repeat("k", 97u64)
+    let bad_view: View = view().row([button("b", TestEvent.Inc)])
+    let violations: Vec<Violation> = bad_view.validate(key_bad)
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.CustomIdTooLong { got: 101u64, max: 100u64 }
+}
+
+test "button label at 80 chars is valid; 81 reports ButtonLabelTooLong" {
+    let ok_view: View = view().row([button(std.text.repeat("x", 80u64), TestEvent.Inc)])
+    assert ok_view.validate("k").len() == 0u64
+    let bad_view: View = view().row([button(std.text.repeat("x", 81u64), TestEvent.Inc)])
+    let violations: Vec<Violation> = bad_view.validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.ButtonLabelTooLong { got: 81u64, max: 80u64 }
+}
+
+test "8 overflow items is valid; 9 reports OverflowMenuTooWide" {
+    let items8: Vec<MenuItem> = []
+    for i in 0..8u64 {
+        items8.push(menu_item("i${i}", TestEvent.Inc))
+    }
+    let ok_view: View = view().overflow_menu_items(items8)
+    assert ok_view.validate("k").len() == 0u64
+    let items9: Vec<MenuItem> = []
+    for i in 0..9u64 {
+        items9.push(menu_item("i${i}", TestEvent.Inc))
+    }
+    let bad_view: View = view().overflow_menu_items(items9)
+    let violations: Vec<Violation> = bad_view.validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.OverflowMenuTooWide { got: 9u64, max: 8u64 }
+}
+
+test "10 collapsible items is valid; 11 reports CollapsibleTooManyItems" {
+    let items10: Vec<CollapsibleItem> = []
+    for i in 0..10u64 {
+        items10.push(collapsible_item("i${i}", [discord.text("t")]))
+    }
+    let ok_view: View = view().collapsible(items10)
+    assert ok_view.validate("k").len() == 0u64
+    let items11: Vec<CollapsibleItem> = []
+    for i in 0..11u64 {
+        items11.push(collapsible_item("i${i}", [discord.text("t")]))
+    }
+    let bad_view: View = view().collapsible(items11)
+    let violations: Vec<Violation> = bad_view.validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.CollapsibleTooManyItems { got: 11u64, max: 10u64 }
+}
+
+test "overflow menu item custom_id length includes the view key" {
+    let key_bad: str = std.text.repeat("k", 97u64)
+    let v: View = view().overflow_menu_items([menu_item("Kick", TestEvent.Kick)])
+    let violations: Vec<Violation> = v.validate(key_bad)
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.CustomIdTooLong { got: 102u64, max: 100u64 }
+}
+
+test "raw_component with invalid JSON reports RawInvalid" {
+    let violations: Vec<Violation> = view().raw("not json").validate("k")
+    assert violations.len() == 1u64
+    assert violations[0] == Violation.RawInvalid
+}

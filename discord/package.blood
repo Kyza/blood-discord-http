@@ -1,0 +1,8 @@
+/// `discord`: reactive Discord UI library for HTTP interactions (no gateway).
+Package {
+    name: "discord"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
