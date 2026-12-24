@@ -1,0 +1,110 @@
+/// Native server wiring: the `http.App` interactions endpoint plus the background worker pool.
+namespace discord
+
+/// Command sync settings for [[ServeOptions.sync]].
+pub struct SyncOptions {
+    pub config: Config,
+    pub manifest_json: str,
+    pub scope: Scope,
+}
+
+/// Options for [[serve_with]]: bind address (see `http.LOOPBACK` / `http.ANY_ADDR`), background
+/// worker count, graceful drain time and optional command sync run before serving.
+pub struct ServeOptions {
+    pub addr: u32 = http.LOOPBACK
+    pub workers: u64 = DEFAULT_BACKGROUND_WORKERS
+    pub drain_ms: u64 = 5000u64
+    pub sync: Option<SyncOptions> = Option.None
+}
+
+/// One background worker: blocks in `Background.take()` and runs each job with the provided
+/// `BackgroundHandler`; exits when the queue is closed.
+priv fn background_worker() needs { Background, BackgroundHandler } {
+    loop {
+        let job: BackgroundJob = try {
+            Background.take()?
+        } catch {
+            BackgroundClosed { .. } => break,
+        }
+        BackgroundHandler.run(job)
+    }
+}
+
+/// Runs `workers` background worker forks alongside `http.serve_with` in one scope; on scope
+/// exit, closes the queue (waking workers blocked in `take`) and joins every worker.
+priv fn serve_workers(
+    port: u16,
+    addr: u32,
+    workers: u64,
+    drain_ms: u64,
+) -> () needs {
+    http.App,
+    Background,
+    BackgroundHandler,
+    std.tasks.Tasks,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.Log,
+} fails { std.sys.IoError, http.RouteConflict } {
+    scope {
+        std.Log.debug("discord: starting server on port ${port}")
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(workers)
+        for _i in 0..workers {
+            let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
+                background_worker()
+            }
+            tasks.push_linear(move worker)
+        }
+        defer {
+            Background.close()
+            Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks, |move t| std.tasks.Task.join_ok(move t))
+        }
+        http.serve_with(
+            port,
+            http.ServeOptions { addr, drain_ms },
+            |_ms: u64| -> http.TickAction { http.TickAction.Continue },
+        )?
+    }
+}
+
+/// Serves the generated `App` on `127.0.0.1:port` with [[DEFAULT_BACKGROUND_WORKERS]]
+/// background workers and default serve options (no automatic command sync).
+pub fn serve(port: u16) -> () needs {
+    http.App,
+    Background,
+    BackgroundHandler,
+    std.tasks.Tasks,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.Log,
+} fails { std.sys.IoError, http.RouteConflict } {
+    let defaults: ServeOptions = ServeOptions {}
+    serve_workers(port, defaults.addr, defaults.workers, defaults.drain_ms)?
+}
+
+/// Serves the generated `App` with explicit [[ServeOptions]]. When `options.sync` is `Some`, runs
+/// `sync(config, manifest_json, scope)` before serving; a failed sync is logged and does not stop
+/// the server.
+pub fn serve_with(port: u16, options: ServeOptions) -> () needs {
+    http.App,
+    Background,
+    BackgroundHandler,
+    std.tasks.Tasks,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.Log,
+    http.Client,
+} fails { std.sys.IoError, http.RouteConflict } {
+    match options.sync {
+        .Some(s) => {
+            if !sync(s.config, s.manifest_json, s.scope) {
+                std.Log.error("discord: command sync failed")
+            }
+        }
+        .None => (),
+    }
+    serve_workers(port, options.addr, options.workers, options.drain_ms)?
+}

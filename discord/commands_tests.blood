@@ -451,6 +451,7 @@ test "runtime answers PING with type 1 and application/json" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -471,6 +472,7 @@ test "runtime answers a bad signature with 401" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -491,6 +493,7 @@ test "runtime answers malformed JSON with 400" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -509,6 +512,7 @@ test "runtime answers an unknown interaction type with 400, never a PONG" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -530,6 +534,7 @@ test "slash command renders the initial view as type 4 with IS_COMPONENTS_V2 and
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -553,6 +558,7 @@ test "ephemeral command sets the EPHEMERAL flag and sees the interaction id" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -565,7 +571,7 @@ test "ephemeral command sets the EPHEMERAL flag and sees the interaction id" {
     }
 }
 
-test "background command is accepted and runs inline" {
+test "background command answers type 5 and enqueues a job without running inline" {
     let config: Config = demo_config()
     provide {
         std.Log.Null,
@@ -573,16 +579,56 @@ test "background command is accepted and runs inline" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
     } {
         let body: str = slash_body("131", "slow", "[{\"type\":3,\"name\":\"url\",\"value\":\"https://example.com\"}]")
+        let interaction: Interaction = discord.background_decode(body) ?? Interaction {}
+        assert DemoUi.is_background_command(interaction)
+        assert !DemoUi.background_ephemeral(interaction)
         let res: http.Response = demo_post(body)
         let text: str = response_text(res)
-        assert text.contains("{\"type\":4,")
-        assert text.contains("name=https://example.com")
+        assert text == "{\"type\":5}"
         assert !text.contains("background")
+        let job: discord.BackgroundJob = discord.Background.take()?
+        assert job.interaction_json == body
+        assert DemoUi.background_ephemeral(interaction) == false
+    }
+}
+
+test "generated background predicates only match background commands; sync PUTs the manifest" {
+    let config: Config = demo_config()
+    provide {
+        std.Log.Null,
+        DemoUi.App(config.clone()),
+        DemoUi.Live,
+        discord.Session = discord.Session.Jobs,
+        discord.Store.Memory,
+        discord.Background.Memory,
+        discord.Rest.Http,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Fixed,
+    } {
+        let normal: Interaction = discord.background_decode(slash_body("132", "demo", "[]")) ?? Interaction {}
+        let slow: Interaction = discord.background_decode(slash_body("133", "slow", "[]")) ?? Interaction {}
+        assert !DemoUi.is_background_command(normal)
+        assert !DemoUi.background_ephemeral(normal)
+        assert DemoUi.is_background_command(slow)
+        assert !DemoUi.background_ephemeral(slow)
+
+        http.ClientStubCtrl.on_put("/api/v10/applications/222/commands", 200u16, "[]")
+        let synced: bool = DemoUi.sync(config, discord.Scope.Global)
+        assert synced
+        let reqs: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].method is .Put
+        assert reqs[0].url == "https://discord.com/api/v10/applications/222/commands"
+        match reqs[0].body.clone() {
+            .Json { data } => assert data == DemoUi.manifest(),
+            _ => assert false,
+        }
     }
 }
 
@@ -594,6 +640,7 @@ test "unknown command answers ephemeral unknown_command" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -613,6 +660,7 @@ test "failing command answers ephemeral failed" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -632,6 +680,7 @@ test "command returning an invalid view answers ephemeral invalid_view and store
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -652,6 +701,7 @@ test "grouped command dispatches through its subcommand" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -672,6 +722,7 @@ test "user and message context-menu commands dispatch" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -698,6 +749,7 @@ test "command returning Update.OpenModal answers type 9 and a modal submit from 
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -730,6 +782,7 @@ test "autocomplete answers type 8 with matching choices and caps at 25" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -756,6 +809,7 @@ test "unknown autocomplete command answers ephemeral unknown_command" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -776,6 +830,7 @@ test "button click re-renders with type 7 and updates the stored state" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
@@ -800,6 +855,7 @@ test "a no-op click answers type 6 (DEFERRED_UPDATE_MESSAGE) and still saves sta
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
@@ -824,6 +880,7 @@ test "select values reach the update: Vec<str> gets all values and str gets the 
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -852,6 +909,7 @@ test "component button Edit opens a modal and a modal submit from a component an
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -880,6 +938,7 @@ test "Update.Reply answers the given reply" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -899,6 +958,7 @@ test "Update.Followup posts to the interaction webhook and answers type 6" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -927,6 +987,7 @@ test "Update.Deactivate renders a disabled view, answers type 7 and deletes the 
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -952,6 +1013,7 @@ test "a component click causing an invalid view answers ephemeral invalid_view" 
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -971,6 +1033,7 @@ test "failing update and failing view answer ephemeral failed" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -992,6 +1055,7 @@ test "an unknown event code reaches a RawEvent variant when the event enum has o
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -1014,6 +1078,7 @@ test "expired view state answers ephemeral expired after the TTL passes" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Test,
@@ -1034,6 +1099,7 @@ test "custom Strings override every generated error message" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -1057,6 +1123,7 @@ test "typed options decode str, i64, f64, bool, user, channel, role, mentionable
         ManifestUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -1076,6 +1143,7 @@ test "an omitted optional option decodes to Option.None" {
         ManifestUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -1096,6 +1164,7 @@ test "an unknown event code on an enum without a RawEvent variant answers epheme
         ManifestUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -1115,6 +1184,7 @@ test "a command's name override is used for dispatch" {
         ManifestUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -1135,6 +1205,7 @@ test "an invalid modal answers ephemeral invalid_view" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,
@@ -1152,6 +1223,7 @@ test "a missing or malformed required option answers ephemeral failed" {
         DemoUi.Live,
         discord.Session = discord.Session.Jobs,
         discord.Store.Memory,
+        discord.Background.Memory,
         discord.Rest.Http,
         http.Client.Stub(http.ClientStubConfig.empty()),
         std.sys.Clock.Fixed,

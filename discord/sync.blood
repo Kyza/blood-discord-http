@@ -1,0 +1,47 @@
+/// Command registration: bulk-overwrite the application's command manifest over the Discord
+/// REST API.
+namespace discord
+
+/// Where [[sync]] registers the commands: globally or in one guild (instant).
+@derive(std.Eq, std.Show)
+pub enum Scope {
+    Global,
+    Guild { id: str },
+}
+
+/// The `User-Agent` sent with Discord REST calls: `DiscordBot ($url, $versionNumber)`.
+pub const BOT_USER_AGENT: str = "DiscordBot (https://github.com/kyza/blood-discord, 0.1.0)"
+
+/// The bulk-overwrite endpoint for `scope`:
+/// `PUT /applications/{application_id}/commands` or
+/// `PUT /applications/{application_id}/guilds/{id}/commands`.
+priv fn sync_url(application_id: str, scope: Scope) -> str {
+    match scope {
+        .Global => "${REST_BASE}/applications/${application_id}/commands",
+        .Guild { id } => "${REST_BASE}/applications/${application_id}/guilds/${id}/commands",
+    }
+}
+
+/// PUTs `manifest_json` to the application commands endpoint for `scope` with
+/// `Authorization: Bot {bot_token}`, `User-Agent: {BOT_USER_AGENT}` and
+/// `Content-Type: application/json`. Returns `true` on 2xx and `false` on a transport error,
+/// invalid header or non-2xx status.
+pub fn sync(config: Config, manifest_json: str, scope: Scope) -> bool needs { http.Client } {
+    let url: str = sync_url(config.application_id, scope)
+    try {
+        let req: http.ClientRequest = http.ClientRequest.put(url)
+            .with_header("Authorization", "Bot ${config.bot_token}")?
+            .with_header("User-Agent", BOT_USER_AGENT)?
+            .with_header("Content-Type", "application/json")?
+            .with_json_body(manifest_json)
+        let resp: http.ClientResponse = http.Client.execute(req)?
+        resp.status >= 200u16 && resp.status < 300u16
+    } catch {
+        http.InvalidHeader.EmptyName
+        | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. }
+        | http.InvalidHeader.EmptyBearerToken
+        | http.ClientError.Request { .. }
+        | http.ClientError.Response { .. } => false,
+    }
+}
