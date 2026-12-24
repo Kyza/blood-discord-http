@@ -28,7 +28,7 @@ autocomplete all run through one reactive `State -> View` loop.
 
 ## Quick start
 
-`examples/counter/package.blood`:
+`package.blood`:
 
 ```blood
 Package {
@@ -37,13 +37,23 @@ Package {
     deps: [
         Dep {
             name: "discord_http"
-            source: .Path { path: "../../discord" }
+            source: .Git {
+                url: "https://github.com/Kyza/blood-discord-http.git"
+                rev: "<commit hash>"
+                path: "discord"
+            }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }
 ```
+
+Replace `<commit hash>` with the 40-hex commit SHA you want to lock to (copy one from
+https://github.com/Kyza/blood-discord-http/commits/trunk); `path: "discord"` picks the library
+package inside the repository. Then run `blood pkg lock` to pin the exact contents in
+`package.lock`. `blood pkg add github:Kyza/blood-discord-http@<commit hash> --path discord` can
+print the dependency lines for you.
 
 The `caps` on `discord_http` must cover what the library passes on to its own `http`
 dependency; a workspace dependency's `caps` and the dependency's `Dep.caps` must both cover
