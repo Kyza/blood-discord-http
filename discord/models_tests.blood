@@ -1,0 +1,595 @@
+/// Interaction model decoding tests against Discord's documented sample payloads.
+namespace discord
+
+/// `developers/interactions/application-commands.mdx` lines 533-570, Slash Command Interaction.
+priv const SLASH_COMMAND_JSON: str = r#"{
+    "type": 2,
+    "token": "A_UNIQUE_TOKEN",
+    "member": {
+        "user": {
+            "id": "53908232506183680",
+            "username": "Mason",
+            "avatar": "a_d5efa99b3eeaa7dd43acca82f5692432",
+            "discriminator": "1337",
+            "public_flags": 131141
+        },
+        "roles": ["539082325061836999"],
+        "premium_since": null,
+        "permissions": "2147483647",
+        "pending": false,
+        "nick": null,
+        "mute": false,
+        "joined_at": "2017-03-13T19:19:14.040000+00:00",
+        "is_pending": false,
+        "deaf": false
+    },
+    "id": "786008729715212338",
+    "guild_id": "290926798626357999",
+    "app_permissions": "442368",
+    "guild_locale": "en-US",
+    "locale": "en-US",
+    "data": {
+        "options": [{
+            "type": 3,
+            "name": "cardname",
+            "value": "The Gitrog Monster"
+        }],
+        "type": 1,
+        "name": "cardsearch",
+        "id": "771825006014889984"
+    },
+    "channel_id": "645027906669510667"
+}"#
+
+/// `developers/interactions/application-commands.mdx`, User Command Interaction.
+priv const USER_COMMAND_JSON: str = r#"{
+    "application_id": "775799577604522054",
+    "channel_id": "772908445358620702",
+    "data": {
+        "id": "866818195033292850",
+        "name": "context-menu-user-2",
+        "resolved": {
+            "members": {
+                "809850198683418695": {
+                    "avatar": null,
+                    "is_pending": false,
+                    "joined_at": "2021-02-12T18:25:07.972000+00:00",
+                    "nick": null,
+                    "pending": false,
+                    "permissions": "246997699136",
+                    "premium_since": null,
+                    "roles": []
+                }
+            },
+            "users": {
+                "809850198683418695": {
+                    "avatar": "afc428077119df8aabbbd84b0dc90c74",
+                    "bot": true,
+                    "discriminator": "7302",
+                    "id": "809850198683418695",
+                    "public_flags": 0,
+                    "username": "VoltyDemo"
+                }
+            }
+        },
+        "target_id": "809850198683418695",
+        "type": 2
+    },
+    "guild_id": "772904309264089089",
+    "guild_locale": "en-US",
+    "app_permissions": "442368",
+    "id": "867794291820986368",
+    "locale": "en-US",
+    "member": {
+        "avatar": null,
+        "deaf": false,
+        "is_pending": false,
+        "joined_at": "2020-11-02T20:46:57.364000+00:00",
+        "mute": false,
+        "nick": null,
+        "pending": false,
+        "permissions": "274877906943",
+        "premium_since": null,
+        "roles": ["785609923542777878"],
+        "user": {
+            "avatar": "a_f03401914fb4f3caa9037578ab980920",
+            "discriminator": "6538",
+            "id": "167348773423415296",
+            "public_flags": 1,
+            "username": "ian"
+        }
+    },
+    "token": "UNIQUE_TOKEN",
+    "type": 2,
+    "version": 1
+}"#
+
+/// `developers/interactions/application-commands.mdx`, Message Command Interaction.
+priv const MESSAGE_COMMAND_JSON: str = r#"{
+    "application_id": "775799577604522054",
+    "channel_id": "772908445358620702",
+    "data": {
+        "id": "866818195033292851",
+        "name": "context-menu-message-2",
+        "resolved": {
+            "messages": {
+                "867793854505943041": {
+                    "attachments": [],
+                    "author": {
+                        "avatar": "a_f03401914fb4f3caa9037578ab980920",
+                        "discriminator": "6538",
+                        "id": "167348773423415296",
+                        "public_flags": 1,
+                        "username": "ian"
+                    },
+                    "channel_id": "772908445358620702",
+                    "components": [],
+                    "content": "some message",
+                    "edited_timestamp": null,
+                    "embeds": [],
+                    "flags": 0,
+                    "id": "867793854505943041",
+                    "mention_everyone": false,
+                    "mention_roles": [],
+                    "mentions": [],
+                    "pinned": false,
+                    "timestamp": "2021-07-22T15:42:57.744000+00:00",
+                    "tts": false,
+                    "type": 0
+                }
+            }
+        },
+        "target_id": "867793854505943041",
+        "type": 3
+    },
+    "guild_id": "772904309264089089",
+    "guild_locale": "en-US",
+    "app_permissions": "442368",
+    "id": "867793873336926249",
+    "locale": "en-US",
+    "member": {
+        "avatar": null,
+        "deaf": false,
+        "is_pending": false,
+        "joined_at": "2020-11-02T20:46:57.364000+00:00",
+        "mute": false,
+        "nick": null,
+        "pending": false,
+        "permissions": "274877906943",
+        "premium_since": null,
+        "roles": ["785609923542777878"],
+        "user": {
+            "avatar": "a_f03401914fb4f3caa9037578ab980920",
+            "discriminator": "6538",
+            "id": "167348773423415296",
+            "public_flags": 1,
+            "username": "ian"
+        }
+    },
+    "token": "UNIQUE_TOKEN",
+    "type": 2,
+    "version": 1
+}"#
+
+/// `developers/components/reference.mdx`, Message Interaction Response Example (Button), with the
+/// full Interaction fields and a message carrying the Components V2 payload from the same page.
+priv const BUTTON_JSON: str = r#"{
+    "id": "786008729715212339",
+    "application_id": "775799577604522054",
+    "type": 3,
+    "token": "A_UNIQUE_TOKEN",
+    "data": {
+        "component_type": 2,
+        "id": 2,
+        "custom_id": "click_me"
+    },
+    "guild_id": "290926798626357999",
+    "channel_id": "645027906669510667",
+    "member": {
+        "user": {
+            "id": "53908232506183680",
+            "username": "Mason",
+            "avatar": "a_d5efa99b3eeaa7dd43acca82f5692432",
+            "discriminator": "1337",
+            "public_flags": 131141
+        },
+        "roles": ["539082325061836999"],
+        "premium_since": null,
+        "permissions": "2147483647",
+        "pending": false,
+        "nick": null,
+        "mute": false,
+        "joined_at": "2017-03-13T19:19:14.040000+00:00",
+        "is_pending": false,
+        "deaf": false
+    },
+    "locale": "en-US",
+    "guild_locale": "en-US",
+    "app_permissions": "442368",
+    "message": {
+        "id": "786008729715212340",
+        "channel_id": "645027906669510667",
+        "flags": 32768,
+        "interaction_metadata": {
+            "id": "786008729715212338",
+            "type": 2
+        },
+        "components": [
+            {
+                "type": 1,
+                "id": 1,
+                "components": [
+                    {
+                        "type": 2,
+                        "id": 2,
+                        "custom_id": "click_me",
+                        "label": "Click me!",
+                        "style": 1
+                    }
+                ]
+            }
+        ]
+    }
+}"#
+
+/// `developers/components/reference.mdx`, Message Interaction Data Example (String Select).
+priv const STRING_SELECT_JSON: str = r#"{
+    "id": "786008729715212341",
+    "application_id": "775799577604522054",
+    "type": 3,
+    "token": "A_UNIQUE_TOKEN",
+    "data": {
+        "component_type": 3,
+        "custom_id": "favorite_bug",
+        "values": [
+            "butterfly"
+        ]
+    },
+    "guild_id": "290926798626357999",
+    "channel_id": "645027906669510667",
+    "member": {
+        "user": {
+            "id": "53908232506183680",
+            "username": "Mason",
+            "avatar": "a_d5efa99b3eeaa7dd43acca82f5692432",
+            "discriminator": "1337",
+            "public_flags": 131141
+        },
+        "roles": ["539082325061836999"],
+        "premium_since": null,
+        "permissions": "2147483647",
+        "pending": false,
+        "nick": null,
+        "mute": false,
+        "joined_at": "2017-03-13T19:19:14.040000+00:00",
+        "is_pending": false,
+        "deaf": false
+    },
+    "locale": "en-US",
+    "guild_locale": "en-US",
+    "app_permissions": "442368",
+    "message": {
+        "id": "786008729715212342",
+        "channel_id": "645027906669510667",
+        "flags": 32768,
+        "interaction_metadata": {
+            "id": "786008729715212338",
+            "type": 2
+        },
+        "components": []
+    }
+}"#
+
+/// `developers/components/reference.mdx`, Modal Submit Interaction Data Example (String Select).
+priv const MODAL_SUBMIT_JSON: str = r#"{
+    "id": "786008729715212343",
+    "application_id": "775799577604522054",
+    "type": 5,
+    "token": "A_UNIQUE_TOKEN",
+    "data": {
+        "custom_id": "bug_modal",
+        "components": [
+            {
+                "type": 18,
+                "id": 1,
+                "component": {
+                    "type": 3,
+                    "id": 2,
+                    "custom_id": "favorite_bug",
+                    "values": [
+                        "butterfly"
+                    ]
+                }
+            }
+        ]
+    },
+    "guild_id": "290926798626357999",
+    "channel_id": "645027906669510667",
+    "member": {
+        "user": {
+            "id": "53908232506183680",
+            "username": "Mason",
+            "avatar": "a_d5efa99b3eeaa7dd43acca82f5692432",
+            "discriminator": "1337",
+            "public_flags": 131141
+        },
+        "roles": ["539082325061836999"],
+        "premium_since": null,
+        "permissions": "2147483647",
+        "pending": false,
+        "nick": null,
+        "mute": false,
+        "joined_at": "2017-03-13T19:19:14.040000+00:00",
+        "is_pending": false,
+        "deaf": false
+    },
+    "locale": "en-US",
+    "guild_locale": "en-US",
+    "app_permissions": "442368",
+    "message": {
+        "id": "786008729715212344",
+        "channel_id": "645027906669510667",
+        "flags": 32768,
+        "interaction_metadata": {
+            "id": "786008729715212338",
+            "type": 2
+        },
+        "components": []
+    }
+}"#
+
+/// `developers/interactions/application-commands.mdx`, Autocomplete example.
+priv const AUTOCOMPLETE_JSON: str = r#"{
+    "id": "786008729715212345",
+    "application_id": "775799577604522054",
+    "type": 4,
+    "token": "A_UNIQUE_TOKEN",
+    "data": {
+        "id": "816437322781949972",
+        "name": "airhorn",
+        "type": 1,
+        "version": "847194950382780532",
+        "options": [
+            {
+                "type": 3,
+                "name": "variant",
+                "value": "data a user is typ",
+                "focused": true
+            }
+        ]
+    },
+    "guild_id": "290926798626357999",
+    "channel_id": "645027906669510667",
+    "locale": "en-US",
+    "guild_locale": "en-US",
+    "app_permissions": "442368"
+}"#
+
+/// `developers/tutorials/developing-a-user-installable-app.mdx`, Sample interaction payload (DM).
+priv const DM_COMMAND_JSON: str = r#"{
+    "app_permissions": "442368",
+    "application_id": "234248956100616262",
+    "authorizing_integration_owners": { "1": "1090372582781497424" },
+    "channel_id": "1234563982236504123",
+    "context": 1,
+    "data": { "id": "1234358421659193405", "name": "link", "type": 1 },
+    "entitlements": [],
+    "id": "1234968734674853908",
+    "locale": "en-US",
+    "token": "a really long interactions token that your app can use to respond to the interactions",
+    "type": 2,
+    "user": {
+        "id": "1090372582781497424",
+        "username": "kyza",
+        "discriminator": "0"
+    },
+    "version": 1
+}"#
+
+test "PING decodes with defaults and no data" {
+    let inter: Interaction = std.json.decode<Interaction>("{\"type\":1}")?
+    assert inter.kind == 1u64
+    assert inter.kind() is .Ping
+    assert inter.is_ping()
+    assert inter.data is .None
+    assert inter.id == ""
+    assert inter.command_data() is .None
+    assert inter.component_data() is .None
+    assert inter.modal_submit_data() is .None
+    assert inter.autocomplete_data() is .None
+    assert inter.user_id() == ""
+    assert inter.message_id() is .None
+}
+
+test "InteractionType code and from_code round-trip" {
+    assert InteractionType.Ping.code() == 1u64
+    assert InteractionType.ApplicationCommand.code() == 2u64
+    assert InteractionType.MessageComponent.code() == 3u64
+    assert InteractionType.Autocomplete.code() == 4u64
+    assert InteractionType.ModalSubmit.code() == 5u64
+    for code in 1u64..=5u64 {
+        let kind: Option<InteractionType> = InteractionType.from_code(code)
+        assert kind is .Some
+        assert kind.unwrap_or(.Ping).code() == code
+    }
+    assert InteractionType.from_code(0u64) is .None
+    assert InteractionType.from_code(6u64) is .None
+}
+
+test "slash command interaction decodes command data and options" {
+    let inter: Interaction = std.json.decode<Interaction>(SLASH_COMMAND_JSON)?
+    assert inter.kind() is .ApplicationCommand
+    assert inter.id == "786008729715212338"
+    assert inter.application_id == ""
+    assert inter.token == "A_UNIQUE_TOKEN"
+    assert inter.guild_id == .Some("290926798626357999")
+    assert inter.channel_id == .Some("645027906669510667")
+    assert inter.locale == .Some("en-US")
+    assert inter.guild_locale == .Some("en-US")
+    assert inter.app_permissions == "442368"
+    assert inter.version == 1u64
+    assert inter.entitlements.len() == 0u64
+    assert inter.attachment_size_limit is .None
+    assert inter.user_id() == "53908232506183680"
+    assert inter.username() == "Mason"
+    assert inter.message_id() is .None
+    assert inter.member is .Some
+    let member: Member = inter.member.clone() ?? Member {}
+    assert member.nick is .None
+    assert member.roles.len() == 1u64
+    assert member.user is .Some
+
+    let cmd: CommandData = inter.command_data() ?? CommandData {}
+    assert cmd.id == "771825006014889984"
+    assert cmd.name == "cardsearch"
+    assert cmd.kind == 1u64
+    assert cmd.options.len() == 1u64
+    let opt: CommandOption = cmd.options[0]
+    assert opt.name == "cardname"
+    assert opt.kind == 3u64
+    assert opt.options.len() == 0u64
+    assert !opt.focused
+    let value: str = match opt.value {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    assert value == "The Gitrog Monster"
+}
+
+test "user command interaction decodes target_id and resolved data" {
+    let inter: Interaction = std.json.decode<Interaction>(USER_COMMAND_JSON)?
+    assert inter.kind() is .ApplicationCommand
+    assert inter.id == "867794291820986368"
+    assert inter.application_id == "775799577604522054"
+    assert inter.user_id() == "167348773423415296"
+    assert inter.username() == "ian"
+    let cmd: CommandData = inter.command_data() ?? CommandData {}
+    assert cmd.id == "866818195033292850"
+    assert cmd.name == "context-menu-user-2"
+    assert cmd.kind == 2u64
+    assert cmd.target_id == .Some("809850198683418695")
+    assert cmd.resolved is .Some
+}
+
+test "message command interaction decodes target message and resolved messages" {
+    let inter: Interaction = std.json.decode<Interaction>(MESSAGE_COMMAND_JSON)?
+    assert inter.kind() is .ApplicationCommand
+    assert inter.id == "867793873336926249"
+    assert inter.user_id() == "167348773423415296"
+    let cmd: CommandData = inter.command_data() ?? CommandData {}
+    assert cmd.name == "context-menu-message-2"
+    assert cmd.kind == 3u64
+    assert cmd.target_id == .Some("867793854505943041")
+    assert cmd.resolved is .Some
+}
+
+test "DM interaction decodes user, context, and authorizing_integration_owners" {
+    let inter: Interaction = std.json.decode<Interaction>(DM_COMMAND_JSON)?
+    assert inter.kind() is .ApplicationCommand
+    assert inter.id == "1234968734674853908"
+    assert inter.application_id == "234248956100616262"
+    assert inter.member is .None
+    assert inter.user is .Some
+    assert inter.user_id() == "1090372582781497424"
+    assert inter.username() == "kyza"
+    assert inter.guild_id is .None
+    assert inter.channel_id == .Some("1234563982236504123")
+    assert inter.guild_locale is .None
+    assert inter.locale == .Some("en-US")
+    assert inter.context == .Some(1u64)
+    assert inter.entitlements.len() == 0u64
+    assert inter.version == 1u64
+    assert inter.authorizing_integration_owners is .Some
+    let cmd: CommandData = inter.command_data() ?? CommandData {}
+    assert cmd.name == "link"
+    assert cmd.id == "1234358421659193405"
+    assert cmd.kind == 1u64
+}
+
+test "button component interaction decodes component data and the attached message" {
+    let inter: Interaction = std.json.decode<Interaction>(BUTTON_JSON)?
+    assert inter.kind() is .MessageComponent
+    assert inter.kind == 3u64
+    assert inter.id == "786008729715212339"
+    assert inter.user_id() == "53908232506183680"
+    assert inter.username() == "Mason"
+    let data: ComponentData = inter.component_data() ?? ComponentData {}
+    assert data.custom_id == "click_me"
+    assert data.component_type == 2u64
+    assert data.values.len() == 0u64
+    assert data.resolved is .None
+    assert inter.command_data() is .None
+    assert inter.modal_submit_data() is .None
+    assert inter.autocomplete_data() is .None
+    assert inter.message_id() == .Some("786008729715212340")
+    let message: Message = inter.message.clone() ?? Message {}
+    assert message.id == "786008729715212340"
+    assert message.channel_id == "645027906669510667"
+    assert message.flags == 32768u64
+    assert message.interaction_metadata.id == "786008729715212338"
+    assert message.interaction_metadata.kind == 2u64
+    assert message.components.len() == 1u64
+    assert message.components[0] is std.json.Value.Object
+}
+
+test "string select component interaction decodes values" {
+    let inter: Interaction = std.json.decode<Interaction>(STRING_SELECT_JSON)?
+    assert inter.kind() is .MessageComponent
+    let data: ComponentData = inter.component_data() ?? ComponentData {}
+    assert data.custom_id == "favorite_bug"
+    assert data.component_type == 3u64
+    assert data.values.len() == 1u64
+    assert data.values[0] == "butterfly"
+    assert data.resolved is .None
+    assert inter.message_id() == .Some("786008729715212342")
+}
+
+test "modal submit interaction decodes components and message id" {
+    let inter: Interaction = std.json.decode<Interaction>(MODAL_SUBMIT_JSON)?
+    assert inter.kind() is .ModalSubmit
+    assert inter.kind == 5u64
+    assert inter.user_id() == "53908232506183680"
+    assert inter.username() == "Mason"
+    let data: ModalSubmitData = inter.modal_submit_data() ?? ModalSubmitData {}
+    assert data.custom_id == "bug_modal"
+    assert data.components.len() == 1u64
+    assert data.components[0] is std.json.Value.Object
+    assert data.resolved is .None
+    assert inter.component_data() is .None
+    assert inter.command_data() is .None
+    assert inter.autocomplete_data() is .None
+    assert inter.message_id() == .Some("786008729715212344")
+}
+
+test "autocomplete interaction decodes command data with a focused option" {
+    let inter: Interaction = std.json.decode<Interaction>(AUTOCOMPLETE_JSON)?
+    assert inter.kind() is .Autocomplete
+    assert inter.kind == 4u64
+    let data: CommandData = inter.autocomplete_data() ?? CommandData {}
+    assert data.id == "816437322781949972"
+    assert data.name == "airhorn"
+    assert data.kind == 1u64
+    assert data.options.len() == 1u64
+    let opt: CommandOption = data.options[0]
+    assert opt.name == "variant"
+    assert opt.kind == 3u64
+    assert opt.focused
+    let value: str = match opt.value {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    assert value == "data a user is typ"
+    assert inter.command_data() is .None
+    assert inter.component_data() is .None
+    assert inter.modal_submit_data() is .None
+}
+
+test "malformed interaction JSON is refused as std.json.Bad" {
+    let refused: bool = try {
+        let _: Interaction = std.json.decode<Interaction>("{\"type\":")?
+        false
+    } catch {
+        std.json.Bad { .. } => true,
+    }
+    assert refused
+}

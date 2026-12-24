@@ -1,0 +1,200 @@
+/// Context and ambient Session tests.
+namespace discord
+
+/// Same documented slash command sample as models_tests.blood, kept local to this test file.
+priv const CTX_SLASH_JSON: str = r#"{
+    "type": 2,
+    "token": "A_UNIQUE_TOKEN",
+    "member": {
+        "user": {
+            "id": "53908232506183680",
+            "username": "Mason",
+            "avatar": "a_d5efa99b3eeaa7dd43acca82f5692432",
+            "discriminator": "1337",
+            "public_flags": 131141
+        },
+        "roles": ["539082325061836999"],
+        "premium_since": null,
+        "permissions": "2147483647",
+        "pending": false,
+        "nick": null,
+        "mute": false,
+        "joined_at": "2017-03-13T19:19:14.040000+00:00",
+        "is_pending": false,
+        "deaf": false
+    },
+    "id": "786008729715212338",
+    "guild_id": "290926798626357999",
+    "app_permissions": "442368",
+    "guild_locale": "en-US",
+    "locale": "en-US",
+    "data": {
+        "options": [{
+            "type": 3,
+            "name": "cardname",
+            "value": "The Gitrog Monster"
+        }],
+        "type": 1,
+        "name": "cardsearch",
+        "id": "771825006014889984"
+    },
+    "channel_id": "645027906669510667"
+}"#
+
+/// A component interaction with the message from `developers/components/reference.mdx`.
+priv const CTX_BUTTON_JSON: str = r#"{
+    "id": "786008729715212339",
+    "application_id": "775799577604522054",
+    "type": 3,
+    "token": "A_UNIQUE_TOKEN",
+    "data": {
+        "component_type": 2,
+        "id": 2,
+        "custom_id": "click_me"
+    },
+    "guild_id": "290926798626357999",
+    "channel_id": "645027906669510667",
+    "member": {
+        "user": {
+            "id": "53908232506183680",
+            "username": "Mason",
+            "avatar": "a_d5efa99b3eeaa7dd43acca82f5692432",
+            "discriminator": "1337",
+            "public_flags": 131141
+        },
+        "roles": ["539082325061836999"],
+        "premium_since": null,
+        "permissions": "2147483647",
+        "pending": false,
+        "nick": null,
+        "mute": false,
+        "joined_at": "2017-03-13T19:19:14.040000+00:00",
+        "is_pending": false,
+        "deaf": false
+    },
+    "locale": "en-US",
+    "guild_locale": "en-US",
+    "app_permissions": "442368",
+    "message": {
+        "id": "786008729715212340",
+        "channel_id": "645027906669510667",
+        "flags": 32768,
+        "interaction_metadata": {
+            "id": "786008729715212338",
+            "type": 2
+        },
+        "components": []
+    }
+}"#
+
+/// The documented user-installable sample payload (DM: `user`, no `member`).
+priv const CTX_DM_JSON: str = r#"{
+    "app_permissions": "442368",
+    "application_id": "234248956100616262",
+    "authorizing_integration_owners": { "1": "1090372582781497424" },
+    "channel_id": "1234563982236504123",
+    "context": 1,
+    "data": { "id": "1234358421659193405", "name": "link", "type": 1 },
+    "entitlements": [],
+    "id": "1234968734674853908",
+    "locale": "en-US",
+    "token": "a really long interactions token that your app can use to respond to the interactions",
+    "type": 2,
+    "user": {
+        "id": "1090372582781497424",
+        "username": "kyza",
+        "discriminator": "0"
+    },
+    "version": 1
+}"#
+
+test "Context.from_interaction flattens a guild slash command" {
+    let inter: Interaction = std.json.decode<Interaction>(CTX_SLASH_JSON)?
+    let ctx: Context = Context.from_interaction(inter)
+    assert ctx.interaction_id == "786008729715212338"
+    assert ctx.application_id == ""
+    assert ctx.kind is .ApplicationCommand
+    assert ctx.token == "A_UNIQUE_TOKEN"
+    assert ctx.user_id == "53908232506183680"
+    assert ctx.username == "Mason"
+    assert ctx.guild_id == .Some("290926798626357999")
+    assert ctx.channel_id == .Some("645027906669510667")
+    assert ctx.message_id is .None
+    assert ctx.locale == .Some("en-US")
+    assert ctx.guild_locale == .Some("en-US")
+    assert ctx.app_permissions == "442368"
+    assert ctx.interaction.id == "786008729715212338"
+    assert ctx.interaction.kind() is .ApplicationCommand
+}
+
+test "Context.from_interaction carries the message id of a component interaction" {
+    let inter: Interaction = std.json.decode<Interaction>(CTX_BUTTON_JSON)?
+    let ctx: Context = Context.from_interaction(inter)
+    assert ctx.kind is .MessageComponent
+    assert ctx.user_id == "53908232506183680"
+    assert ctx.username == "Mason"
+    assert ctx.message_id == .Some("786008729715212340")
+    assert ctx.guild_id == .Some("290926798626357999")
+    assert ctx.interaction.component_data() is .Some
+}
+
+test "Context.from_interaction reads a DM user and leaves guild fields empty" {
+    let inter: Interaction = std.json.decode<Interaction>(CTX_DM_JSON)?
+    let ctx: Context = Context.from_interaction(inter)
+    assert ctx.interaction_id == "1234968734674853908"
+    assert ctx.application_id == "234248956100616262"
+    assert ctx.kind is .ApplicationCommand
+    assert ctx.user_id == "1090372582781497424"
+    assert ctx.username == "kyza"
+    assert ctx.guild_id is .None
+    assert ctx.guild_locale is .None
+    assert ctx.channel_id == .Some("1234563982236504123")
+    assert ctx.locale == .Some("en-US")
+    assert ctx.message_id is .None
+}
+
+test "Context round-trips through Session.Live" {
+    let inter: Interaction = std.json.decode<Interaction>(CTX_SLASH_JSON)?
+    let ctx: Context = Context.from_interaction(inter)
+    provide { Session = Session.Live(move ctx) } {
+        let got: Context = context()
+        assert got.interaction_id == "786008729715212338"
+        assert got.application_id == ""
+        assert got.kind is .ApplicationCommand
+        assert got.token == "A_UNIQUE_TOKEN"
+        assert got.user_id == "53908232506183680"
+        assert got.username == "Mason"
+        assert got.guild_id == .Some("290926798626357999")
+        assert got.channel_id == .Some("645027906669510667")
+        assert got.message_id is .None
+        assert got.locale == .Some("en-US")
+        assert got.guild_locale == .Some("en-US")
+        assert got.app_permissions == "442368"
+        assert got.interaction.id == "786008729715212338"
+
+        let again: Context = Session.current()
+        assert again.interaction_id == "786008729715212338"
+        assert again.username == "Mason"
+    }
+}
+
+test "Session.Live returns the same context on every call" {
+    let ctx: Context = Context {
+        interaction_id: "42",
+        application_id: "7",
+        kind: .Ping,
+        token: "tok",
+        user_id: "99",
+        username: "tester",
+    }
+    provide { Session = Session.Live(move ctx) } {
+        let first: Context = context()
+        let second: Context = context()
+        assert first.interaction_id == "42"
+        assert second.interaction_id == "42"
+        assert first.user_id == "99"
+        assert second.username == "tester"
+        assert first.kind is .Ping
+        assert second.kind is .Ping
+    }
+}

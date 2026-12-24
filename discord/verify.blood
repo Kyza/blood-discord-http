@@ -1,0 +1,54 @@
+/// Ed25519 verification of Discord interaction request signatures.
+///
+/// Uses `std.crypto.ed25519_verify_bytes`, which Blood marks EARLY PRE-ALPHA and UNAUDITED.
+namespace discord
+
+/// A Discord application's Ed25519 public key.
+@derive(Copy, std.Eq)
+pub struct PublicKey {
+    pub key: [u8; 32],
+}
+
+/// Parses a 64-character hex Ed25519 public key.
+pub fn PublicKey.from_hex(text: str) -> PublicKey fails { std.Malformed } {
+    let key: [u8; 32] = [0u8; 32]
+    let n: u64 = std.enc.hex_decode(text, mut key)?
+    if n != 32u64 {
+        fail std.Malformed { at: text.len }
+    }
+    PublicKey { key }
+}
+
+/// Verifies `signature_hex` over `timestamp ++ body` (Discord's signed message).
+pub fn PublicKey.verify(k: PublicKey, signature_hex: str, timestamp: str, body: [u8]) -> bool {
+    let signature: Vec<u8> = try {
+        std.enc.hex_decode_vec(signature_hex)?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    if signature.len() != 64u64 {
+        return false
+    }
+    let message: std.bytes.Bytes = std.bytes.Bytes.with_capacity(timestamp.len + body.len)
+    message.push_str(timestamp)
+    message.push_bytes(body)
+    match std.crypto.ed25519_verify_bytes(k.key, message.view_of(), signature.view_of()) {
+        .Valid => true,
+        .Invalid => false,
+    }
+}
+
+/// Whether the raw interaction body is a PING (`{"type":1}`).
+pub fn is_ping(body: [u8]) -> bool {
+    let interaction: Interaction = try {
+        std.json.decode_bytes<Interaction>(body)?
+    } catch {
+        std.json.Bad { .. } => return false,
+    }
+    interaction.is_ping()
+}
+
+/// Verifies the request signature and whether the body is a PING.
+pub fn PublicKey.verify_ping(k: PublicKey, signature_hex: str, timestamp: str, body: [u8]) -> bool {
+    k.verify(signature_hex, timestamp, body) && is_ping(body)
+}

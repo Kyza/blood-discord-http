@@ -1,0 +1,236 @@
+/// Discord interaction payloads: the Interaction object, its polymorphic `data`, and the
+/// type-specific data structures.
+namespace discord
+
+/// The kind of an interaction (`Receiving and Responding` interaction type table).
+@derive(Copy, Eq, Show)
+pub enum InteractionType {
+    Ping,
+    ApplicationCommand,
+    MessageComponent,
+    Autocomplete,
+    ModalSubmit,
+}
+
+/// The wire code Discord sends in `type`.
+pub fn InteractionType.code(kind: InteractionType) -> u64 {
+    match kind {
+        .Ping => 1u64,
+        .ApplicationCommand => 2u64,
+        .MessageComponent => 3u64,
+        .Autocomplete => 4u64,
+        .ModalSubmit => 5u64,
+    }
+}
+
+/// The interaction type for a wire code, or `None` for an unknown future type.
+pub fn InteractionType.from_code(code: u64) -> Option<InteractionType> {
+    match code {
+        1u64 => .Some(.Ping),
+        2u64 => .Some(.ApplicationCommand),
+        3u64 => .Some(.MessageComponent),
+        4u64 => .Some(.Autocomplete),
+        5u64 => .Some(.ModalSubmit),
+        _ => .None,
+    }
+}
+
+/// A Discord user object (only the fields the library reads; unknown keys are ignored).
+@derive(std.Json, std.Eq)
+pub struct User {
+    pub id: str = ""
+    pub username: str = ""
+    pub global_name: Option<str> = .None
+    pub discriminator: str = ""
+    pub avatar: Option<str> = .None
+    pub bot: bool = false
+    pub public_flags: u64 = 0
+}
+
+/// A guild member object; `user` is absent on partial members in resolved data.
+@derive(std.Json, std.Eq)
+pub struct Member {
+    pub user: Option<User> = .None
+    pub nick: Option<str> = .None
+    pub avatar: Option<str> = .None
+    pub roles: Vec<str> = []
+    pub joined_at: str = ""
+    pub premium_since: Option<str> = .None
+    pub deaf: bool = false
+    pub mute: bool = false
+    pub pending: bool = false
+    pub is_pending: bool = false
+    pub permissions: str = ""
+}
+
+/// The `interaction_metadata` object on a message sent as an interaction response.
+@derive(std.Json, std.Eq)
+pub struct MessageInteractionMetadata {
+    pub id: str = ""
+    @std.Json(rename: "type") pub kind: u64 = 0
+}
+
+/// A message attached to a component or modal interaction.
+@derive(std.Json, std.Eq)
+pub struct Message {
+    pub id: str = ""
+    pub channel_id: str = ""
+    pub flags: u64 = 0
+    pub interaction_metadata: MessageInteractionMetadata = MessageInteractionMetadata {}
+    pub components: Vec<std.json.Value> = []
+}
+
+/// One option of an application command interaction.
+@derive(std.Json, std.Eq)
+pub struct CommandOption {
+    pub name: str = ""
+    @std.Json(rename: "type") pub kind: u64 = 0
+    pub value: Option<std.json.Value> = .None
+    pub options: Vec<CommandOption> = []
+    pub focused: bool = false
+}
+
+/// `data` of an APPLICATION_COMMAND or APPLICATION_COMMAND_AUTOCOMPLETE interaction.
+@derive(std.Json, std.Eq)
+pub struct CommandData {
+    pub id: str = ""
+    pub name: str = ""
+    @std.Json(rename: "type") pub kind: u64 = 0
+    pub resolved: Option<std.json.Value> = .None
+    pub options: Vec<CommandOption> = []
+    pub guild_id: Option<str> = .None
+    pub target_id: Option<str> = .None
+}
+
+/// `data` of a MESSAGE_COMPONENT interaction.
+@derive(std.Json, std.Eq)
+pub struct ComponentData {
+    pub custom_id: str = ""
+    pub component_type: u64 = 0
+    pub values: Vec<str> = []
+    pub resolved: Option<std.json.Value> = .None
+}
+
+/// `data` of a MODAL_SUBMIT interaction.
+@derive(std.Json, std.Eq)
+pub struct ModalSubmitData {
+    pub custom_id: str = ""
+    pub components: Vec<std.json.Value> = []
+    pub resolved: Option<std.json.Value> = .None
+}
+
+/// An autocomplete suggestion: `{name, value}`.
+@derive(std.Json, std.Eq)
+pub struct Choice {
+    pub name: str = ""
+    pub value: str = ""
+}
+
+/// A Discord Interaction object.
+///
+/// `kind` is the raw `type` field; use [[Interaction.kind]] for the typed enum. `data` stays a
+/// dynamic JSON value because its shape depends on the interaction type; use the typed
+/// accessors [[Interaction.command_data]], [[Interaction.component_data]],
+/// [[Interaction.modal_submit_data]] and [[Interaction.autocomplete_data]].
+@derive(std.Json, std.Eq)
+pub struct Interaction {
+    pub id: str = ""
+    pub application_id: str = ""
+    @std.Json(rename: "type") pub kind: u64 = 0
+    pub token: str = ""
+    pub data: Option<std.json.Value> = .None
+    pub guild_id: Option<str> = .None
+    pub channel_id: Option<str> = .None
+    pub member: Option<Member> = .None
+    pub user: Option<User> = .None
+    pub message: Option<Message> = .None
+    pub locale: Option<str> = .None
+    pub guild_locale: Option<str> = .None
+    pub app_permissions: str = ""
+    pub context: Option<u64> = .None
+    pub attachment_size_limit: Option<u64> = .None
+    pub entitlements: Vec<std.json.Value> = []
+    pub version: u64 = 1
+    pub authorizing_integration_owners: Option<std.json.Value> = .None
+}
+
+/// The typed interaction type; an unknown future code reads as `.Ping`.
+pub fn Interaction.kind(i: Interaction) -> InteractionType {
+    InteractionType.from_code(i.kind) ?? .Ping
+}
+
+/// Whether this interaction is a PING.
+pub fn Interaction.is_ping(i: Interaction) -> bool {
+    i.kind() is .Ping
+}
+
+/// Decodes the polymorphic `data` field into `T`, or `None` when it is absent or malformed.
+priv fn decode_data<T: std.Json>(data: Option<std.json.Value>) -> Option<T> {
+    if data is .Some(value) {
+        let text: str = std.json.encode<std.json.Value>(value)
+        try {
+            .Some(std.json.decode<T>(text)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+    } else {
+        .None
+    }
+}
+
+/// `data` of an APPLICATION_COMMAND interaction.
+pub fn Interaction.command_data(i: Interaction) -> Option<CommandData> {
+    if i.kind() is .ApplicationCommand { decode_data<CommandData>(i.data) } else { .None }
+}
+
+/// `data` of a MESSAGE_COMPONENT interaction.
+pub fn Interaction.component_data(i: Interaction) -> Option<ComponentData> {
+    if i.kind() is .MessageComponent { decode_data<ComponentData>(i.data) } else { .None }
+}
+
+/// `data` of a MODAL_SUBMIT interaction.
+pub fn Interaction.modal_submit_data(i: Interaction) -> Option<ModalSubmitData> {
+    if i.kind() is .ModalSubmit { decode_data<ModalSubmitData>(i.data) } else { .None }
+}
+
+/// `data` of an APPLICATION_COMMAND_AUTOCOMPLETE interaction. Autocomplete reuses the
+/// application command data shape; the focused option has `focused: true`.
+pub fn Interaction.autocomplete_data(i: Interaction) -> Option<CommandData> {
+    if i.kind() is .Autocomplete { decode_data<CommandData>(i.data) } else { .None }
+}
+
+/// The invoking user's ID: `user.id` in DMs, `member.user.id` in guilds.
+pub fn Interaction.user_id(i: Interaction) -> str {
+    match i.user {
+        .Some(u) => u.id.clone(),
+        .None => match i.member {
+            .Some(m) => match m.user {
+                .Some(u) => u.id.clone(),
+                .None => "",
+            },
+            .None => "",
+        },
+    }
+}
+
+/// The invoking user's username: `user.username` in DMs, `member.user.username` in guilds.
+pub fn Interaction.username(i: Interaction) -> str {
+    match i.user {
+        .Some(u) => u.username.clone(),
+        .None => match i.member {
+            .Some(m) => match m.user {
+                .Some(u) => u.username.clone(),
+                .None => "",
+            },
+            .None => "",
+        },
+    }
+}
+
+/// The ID of the message the component/modal was attached to, when present.
+pub fn Interaction.message_id(i: Interaction) -> Option<str> {
+    match i.message {
+        .Some(m) => .Some(m.id.clone()),
+        .None => .None,
+    }
+}

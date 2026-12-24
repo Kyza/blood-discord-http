@@ -1,0 +1,97 @@
+/// Ed25519 request verification tests.
+namespace discord
+
+priv const VERIFY_SEED: [u8; 32] = [7u8; 32]
+priv const OTHER_SEED: [u8; 32] = [9u8; 32]
+
+priv fn verify_public_key() -> PublicKey {
+    PublicKey { key: std.crypto.ed25519_public(VERIFY_SEED) }
+}
+
+priv fn sign_request(seed: [u8; 32], timestamp: str, body: str) -> str {
+    let message: str = timestamp.clone()
+    message.push(body)
+    std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, message))
+}
+
+priv fn from_hex_fails(text: str) -> bool {
+    try {
+        let _: PublicKey = PublicKey.from_hex(text)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+}
+
+test "PublicKey.from_hex parses 32-byte keys and rejects malformed or wrong-length input" {
+    let key: PublicKey = verify_public_key()
+    let text: str = std.enc.hex_str(key.key)
+    assert text.len() == 64u64
+    let parsed: PublicKey = PublicKey.from_hex(text)?
+    assert parsed == key
+    assert std.enc.hex_str(parsed.key) == text
+    let upper: str = std.enc.hex_str_in(key.key, .Upper)
+    assert PublicKey.from_hex(upper)? == key
+
+    assert from_hex_fails("")
+    assert from_hex_fails(std.text.repeat("0", 62u64))
+    assert from_hex_fails(std.text.repeat("0", 63u64))
+    assert from_hex_fails(std.text.repeat("0", 66u64))
+    assert from_hex_fails(std.text.repeat("zz", 32u64))
+    assert from_hex_fails("not hex at all")
+}
+
+test "PublicKey.verify accepts a valid signature over timestamp ++ body" {
+    let key: PublicKey = verify_public_key()
+    let timestamp: str = "1234567890"
+    let body: str = "{\"type\":1}"
+    let signature: str = sign_request(VERIFY_SEED, timestamp, body)
+    assert key.verify(signature, timestamp, body)
+    assert key.verify(signature, timestamp, "{\"type\":1}")
+}
+
+test "PublicKey.verify rejects a tampered body, wrong timestamp, and wrong key" {
+    let key: PublicKey = verify_public_key()
+    let timestamp: str = "1234567890"
+    let body: str = "{\"type\":1}"
+    let signature: str = sign_request(VERIFY_SEED, timestamp, body)
+
+    assert !key.verify(signature, timestamp, "{\"type\":2}")
+    assert !key.verify(signature, timestamp, "{\"type\":1} ")
+    assert !key.verify(signature, "1234567891", body)
+    let other: PublicKey = PublicKey { key: std.crypto.ed25519_public(OTHER_SEED) }
+    assert !other.verify(signature, timestamp, body)
+}
+
+test "PublicKey.verify rejects malformed, wrong-length, and invalid signatures" {
+    let key: PublicKey = verify_public_key()
+    let timestamp: str = "1234567890"
+    let body: str = "{\"type\":1}"
+
+    assert !key.verify("", timestamp, body)
+    assert !key.verify("zz", timestamp, body)
+    assert !key.verify(std.text.repeat("zz", 32u64), timestamp, body)
+    assert !key.verify(std.text.repeat("0", 63u64), timestamp, body)
+    assert !key.verify(std.text.repeat("0", 126u64), timestamp, body)
+    assert !key.verify(std.text.repeat("0", 128u64), timestamp, body)
+    assert !key.verify(std.text.repeat("0", 130u64), timestamp, body)
+}
+
+test "is_ping and verify_ping recognize PING interactions" {
+    assert is_ping("{\"type\":1}")
+    assert !is_ping("{\"type\":2}")
+    assert !is_ping("not json")
+    assert !is_ping("")
+
+    let key: PublicKey = verify_public_key()
+    let timestamp: str = "1234567890"
+    let ping_body: str = "{\"type\":1}"
+    let command_body: str = "{\"type\":2}"
+    let ping_signature: str = sign_request(VERIFY_SEED, timestamp, ping_body)
+    let command_signature: str = sign_request(VERIFY_SEED, timestamp, command_body)
+
+    assert key.verify_ping(ping_signature, timestamp, ping_body)
+    assert !key.verify_ping(command_signature, timestamp, command_body)
+    assert !key.verify_ping("00", timestamp, ping_body)
+    assert !key.verify_ping(ping_signature, timestamp, command_body)
+}
